@@ -13,6 +13,14 @@ export const env = createEnv({
     VERSION: z.string().default("0.1.0"),
     DOMAIN: z.string().default("http://localhost:3000"),
     GA_ID: z.string().optional(),
+    // Sugerencias con IA (todas opcionales: sin ANTHROPIC_API_KEY la función queda desactivada)
+    AI_GATEWAY_API_KEY: z.string().optional(),
+    AI_PROVIDER: z.string().optional(),
+    ANTHROPIC_API_KEY: z.string().optional(),
+    AI_MODEL: z.string().optional(),
+    AI_ALLOW_DEMO: z.string().optional(),
+    AI_LIMIT_PER_HOUR: z.string().optional(),
+    AI_LIMIT_PER_DAY: z.string().optional(),
   },
 
   /**
@@ -33,6 +41,13 @@ export const env = createEnv({
     VERSION: process.env.VERSION,
     DOMAIN: process.env.DOMAIN,
     GA_ID: process.env.GA_ID,
+    AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
+    AI_PROVIDER: process.env.AI_PROVIDER,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    AI_MODEL: process.env.AI_MODEL,
+    AI_ALLOW_DEMO: process.env.AI_ALLOW_DEMO,
+    AI_LIMIT_PER_HOUR: process.env.AI_LIMIT_PER_HOUR,
+    AI_LIMIT_PER_DAY: process.env.AI_LIMIT_PER_DAY,
   },
   /**
    * Run `build` or `dev` with `SKIP_ENV_VALIDATION` to skip env validation. This is especially

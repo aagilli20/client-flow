@@ -83,6 +83,12 @@ export const teamMemberInputSchema = z.object({
   sponsorId: z.string().nullable(),
   monthlyVolume: z.coerce.number({ invalid_type_error: 'Ingresá un número' }).min(0, 'No puede ser negativo').max(10_000_000),
   startDate: dateOnly,
+  phone: z.string().trim().max(30, 'Máximo 30 caracteres').refine(isValidPhone, 'Ingresá el teléfono con código de país (8 a 15 dígitos)').optional(),
+  social: z.string().trim().max(120, 'Máximo 120 caracteres').optional(),
+  email: z.string().trim().max(120, 'Máximo 120 caracteres').refine(isValidEmail, 'El email no es válido').optional(),
+  notes: z.string().trim().max(1000, 'Máximo 1000 caracteres').optional(),
+  nextAction: z.string().trim().max(120, 'Máximo 120 caracteres').optional(),
+  nextActionDate: optionalDate,
 });
 export type TeamMemberInput = z.infer<typeof teamMemberInputSchema>;
 
@@ -144,6 +150,14 @@ export interface TeamMember extends Base {
   monthlyVolume: number;
   startDate: string;
   checklist: ChecklistKey[];
+  phone?: string;
+  social?: string;
+  email?: string;
+  notes?: string;
+  nextAction?: string;
+  nextActionDate?: string; // '' / undefined = sin agendar
+  followUpsCount?: number;
+  lastActionDate?: string;
 }
 
 export interface SocialPost extends Base {

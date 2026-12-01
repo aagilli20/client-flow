@@ -2,13 +2,19 @@
 
 import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { AlertTriangle, CalendarClock, ChevronLeft, ChevronRight, Globe, Mail, MessageCircle, Pencil, Plus, Search, Trash2, Upload, Users } from 'lucide-react';
+import { AlertTriangle, CalendarClock, ChevronLeft, ChevronRight, MessageCircle, Pencil, Plus, Search, Sparkles, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { ConfirmDialog, EmptyState, ErrorState, FormSheet, PageHeader, Skeleton } from '@/components/app/shared';
+import { ChannelLinks } from '@/components/app/channels';
+import ImportDialog, { nameKey } from '@/components/app/ImportDialog';
+import SuggestMessageDialog from '@/components/app/SuggestMessageDialog';
 import { useToast } from '@/components/app/Toast';
 import { errorText, useCollection, useRepo } from '@/contexts/DataContext';
-import { emailLink, phoneDigits, phoneLink, socialLink } from '@/lib/contact-link';
+import { personFromContact } from '@/lib/ai/person';
+import { phoneDigits } from '@/lib/contact-link';
+import { CSV_TEMPLATE, parseContactsCsv } from '@/lib/csv-import';
 import { relativeDay, todayStr } from '@/lib/dates';
 import { isStalled } from '@/lib/metrics';
+import { findExistingMember, memberFromContact } from '@/lib/team';
 import {
   CATEGORIES,
   LABELS,
@@ -19,10 +25,10 @@ import {
   type Temperature,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import ImportDialog from './ImportDialog';
 import ProspectForm from './ProspectForm';
 
 const PAGE_SIZE = 10;
+const contactKey = (c: ContactInput) => nameKey(c.name);
 const IMPORT_CHUNK = 20; // escrituras en paralelo al importar (evita saturar Firestore)
 type StatusFilter = 'all' | 'open' | 'stalled' | 'closed';
 type Sort = 'recent' | 'name' | 'next';
@@ -47,8 +53,12 @@ export default function ProspectsView() {
   const [deleting, setDeleting] = useState<Contact | null>(null);
   const [bulkDelete, setBulkDelete] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [promoting, setPromoting] = useState<Contact | null>(null);
+  const [suggesting, setSuggesting] = useState<Contact | null>(null);
+  const suggestPerson = useMemo(() => (suggesting ? personFromContact(suggesting) : null), [suggesting]);
 
   const today = todayStr();
+  const existingKeys = useMemo(() => data.map((c) => nameKey(c.name)), [data]);
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -122,6 +132,22 @@ export default function ProspectsView() {
       // lo ya escrito queda guardado y visible: se informa cuántos entraron
       toast.error(`Se importaron ${done} de ${items.length}. ${errorText(e)}`);
       throw e;
+    }
+  };
+
+  /** Crea el integrante en Equipo (una lectura puntual para no duplicar) y marca el prospecto como "Entró al equipo". */
+  const promote = async (c: Contact) => {
+    try {
+      const existing = findExistingMember(await repo.list('team_members'), c);
+      if (existing) {
+        toast.error(`${existing.name} ya figura en Equipo. Si querés, marcá el prospecto como "Entró al equipo" desde Editar.`);
+        return;
+      }
+      await repo.create('team_members', memberFromContact(c, today));
+      await update(c.id, { result: 'equipo' });
+      toast.success(`${c.name} pasó a Equipo`);
+    } catch (e) {
+      fail(e);
     }
   };
 
@@ -289,7 +315,7 @@ export default function ProspectsView() {
                     <td className="px-2 py-3"><ResultOrStage c={c} /></td>
                     <td className="px-2 py-3"><span className={TEMP_BADGE[c.temperature]}>{LABELS.temperature[c.temperature]}</span></td>
                     <td className="px-2 py-3"><NextAction c={c} today={today} /></td>
-                    <td className="px-4 py-3"><RowActions c={c} onFollowUp={followUp} onEdit={setEditing} onDelete={setDeleting} /></td>
+                    <td className="px-4 py-3"><RowActions c={c} onFollowUp={followUp} onEdit={setEditing} onDelete={setDeleting} onPromote={setPromoting} onSuggest={setSuggesting} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -312,7 +338,7 @@ export default function ProspectsView() {
                     <div className="mt-2"><NextAction c={c} today={today} /></div>
                   </div>
                 </div>
-                <div className="mt-3 border-t pt-3"><RowActions c={c} onFollowUp={followUp} onEdit={setEditing} onDelete={setDeleting} wide /></div>
+                <div className="mt-3 border-t pt-3"><RowActions c={c} onFollowUp={followUp} onEdit={setEditing} onDelete={setDeleting} onPromote={setPromoting} onSuggest={setSuggesting} wide /></div>
               </li>
             ))}
           </ul>
@@ -331,7 +357,20 @@ export default function ProspectsView() {
         </>
       )}
 
-      <ImportDialog open={importing} onOpenChange={setImporting} existing={data} onImport={importRows} />
+      <ImportDialog
+        open={importing}
+        onOpenChange={setImporting}
+        title="Importar prospectos"
+        singular="prospecto"
+        plural="prospectos"
+        columnsHelp="Columnas reconocidas: nombre, telefono, red_social, email, categoria (negocio/producto), temperatura (frio/tibio/caliente), etapa, resultado, proxima_accion, fecha_proximo_seguimiento (AAAA-MM-DD o DD/MM/AAAA) y notas. Lo que falte toma un valor por defecto. Los nombres que ya existen se omiten."
+        templateName="plantilla-prospectos.csv"
+        template={CSV_TEMPLATE}
+        parse={parseContactsCsv}
+        keyOf={contactKey}
+        existingKeys={existingKeys}
+        onImport={importRows}
+      />
 
       <FormSheet
         open={editing !== null}
@@ -355,6 +394,17 @@ export default function ProspectsView() {
             toast.success('Prospecto eliminado');
           } catch (e) { fail(e); }
         }}
+      />
+      <SuggestMessageDialog open={!!suggesting} onOpenChange={(o) => !o && setSuggesting(null)} person={suggestPerson} />
+
+      <ConfirmDialog
+        open={!!promoting}
+        onOpenChange={(o) => !o && setPromoting(null)}
+        title="¿Pasar a Equipo?"
+        description={`Se creará a ${promoting?.name ?? ''} en Equipo como nodo sombra (con sus datos de contacto y notas) y el prospecto quedará como "Entró al equipo".`}
+        confirmLabel="Pasar a Equipo"
+        tone="primary"
+        onConfirm={() => promote(promoting!)}
       />
       <ConfirmDialog
         open={bulkDelete}
@@ -388,24 +438,6 @@ function summaryOf(c: Contact) {
   return c.phone ?? c.email ?? c.social ?? '';
 }
 
-function ChannelLinks({ c }: { c: Contact }) {
-  const links = [
-    { href: phoneLink(c.phone), label: 'WhatsApp', icon: MessageCircle },
-    { href: socialLink(c.social), label: 'Red social', icon: Globe },
-    { href: emailLink(c.email), label: 'Email', icon: Mail },
-  ].filter((l): l is { href: string; label: string; icon: typeof Globe } => !!l.href);
-  return (
-    <>
-      {links.map(({ href, label, icon: Icon }) => (
-        <a key={label} href={href} target="_blank" rel="noopener noreferrer" aria-label={`${label} de ${c.name}`} title={label}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground">
-          <Icon className="h-4 w-4" />
-        </a>
-      ))}
-    </>
-  );
-}
-
 function ResultOrStage({ c }: { c: Contact }) {
   if (c.result !== 'abierto') {
     const good = c.result === 'cliente' || c.result === 'recurrente' || c.result === 'equipo';
@@ -431,7 +463,7 @@ function NextAction({ c, today }: { c: Contact; today: string }) {
   );
 }
 
-function RowActions({ c, onFollowUp, onEdit, onDelete, wide }: { c: Contact; onFollowUp: (c: Contact) => void; onEdit: (c: Contact) => void; onDelete: (c: Contact) => void; wide?: boolean }) {
+function RowActions({ c, onFollowUp, onEdit, onDelete, onPromote, onSuggest, wide }: { c: Contact; onFollowUp: (c: Contact) => void; onEdit: (c: Contact) => void; onDelete: (c: Contact) => void; onPromote: (c: Contact) => void; onSuggest: (c: Contact) => void; wide?: boolean }) {
   return (
     <div className={cn('flex items-center gap-1', wide ? 'justify-between' : 'justify-end')}>
       {c.result === 'abierto' && (
@@ -440,7 +472,13 @@ function RowActions({ c, onFollowUp, onEdit, onDelete, wide }: { c: Contact; onF
         </button>
       )}
       <div className="flex items-center gap-1">
-        <ChannelLinks c={c} />
+        {c.result === 'abierto' && (
+          <button aria-label={`Sugerir mensaje para ${c.name}`} title="Sugerir mensaje con IA" onClick={() => onSuggest(c)} className="flex h-8 w-8 items-center justify-center rounded-lg text-orange-500 hover:bg-orange-50"><Sparkles className="h-4 w-4" /></button>
+        )}
+        {c.category === 'negocio' && c.result !== 'equipo' && (
+          <button aria-label={`Pasar ${c.name} a Equipo`} title="Pasar a Equipo" onClick={() => onPromote(c)} className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"><UserPlus className="h-4 w-4" /></button>
+        )}
+        <ChannelLinks name={c.name} phone={c.phone} social={c.social} email={c.email} />
         <button aria-label={`Editar ${c.name}`} onClick={() => onEdit(c)} className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"><Pencil className="h-4 w-4" /></button>
         <button aria-label={`Eliminar ${c.name}`} onClick={() => onDelete(c)} className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-red-50 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
       </div>

@@ -16,6 +16,8 @@ export const RINGS: { field: ActivityField; label: string; hint: string; color: 
 ];
 
 export const STALLED_AFTER_DAYS = 7;
+/** Un socio activo se considera sin seguimiento tras más tiempo que un prospecto. */
+export const MEMBER_STALLED_AFTER_DAYS = 21;
 
 export function ringPercent(activity: Partial<DailyActivity> | undefined, field: ActivityField, goals = DEFAULT_SETTINGS.goals) {
   const goal = Math.max(1, goals[field]);
@@ -51,6 +53,13 @@ export function isStalled(c: Contact, today = todayStr()) {
   if (c.nextActionDate && c.nextActionDate < today) return true;
   const last = (c.lastActionDate ?? c.createdAt).slice(0, 10);
   return !c.nextActionDate && daysBetween(last, today) > STALLED_AFTER_DAYS;
+}
+
+/** Integrante sin seguimiento: acción agendada vencida o, sin agenda, sin movimiento hace más de 21 días. */
+export function isMemberStalled(m: TeamMember, today = todayStr()) {
+  if (m.nextActionDate) return m.nextActionDate < today;
+  const last = (m.lastActionDate ?? m.createdAt).slice(0, 10);
+  return daysBetween(last, today) > MEMBER_STALLED_AFTER_DAYS;
 }
 
 export function monthSummary(contacts: Contact[], team: TeamMember[], month: string) {

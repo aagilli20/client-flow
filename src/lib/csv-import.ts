@@ -1,7 +1,18 @@
 import { phoneDigits, splitContactMethod } from './contact-link';
-import { contactInputSchema, CATEGORIES, RESULTS, STAGES, TEMPERATURES, type ContactInput } from './types';
+import { todayStr } from './dates';
+import {
+  contactInputSchema,
+  teamMemberInputSchema,
+  CATEGORIES,
+  MEMBER_STATUSES,
+  RESULTS,
+  STAGES,
+  TEMPERATURES,
+  type ContactInput,
+  type TeamMemberInput,
+} from './types';
 
-/** Importación de prospectos desde CSV. Lógica pura (sin DOM) para poder testearla. */
+/** Importación de prospectos y de socios desde CSV. Lógica pura (sin DOM) para poder testearla. */
 
 export const MAX_IMPORT_ROWS = 500;
 export const MAX_IMPORT_BYTES = 1_000_000;
@@ -10,6 +21,11 @@ export const CSV_TEMPLATE =
   'nombre,telefono,red_social,email,categoria,temperatura,etapa,resultado,proxima_accion,fecha_proximo_seguimiento,notas\n' +
   'Lucía Fernández,5493425482222,instagram.com/lucia.fernandez,lucia@example.com,negocio,caliente,propuesta,abierto,Enviar propuesta,2026-10-20,Muy interesada\n' +
   'Martín Rossi,,instagram.com/martinrossi,,producto,tibio,seguimiento,abierto,,,\n';
+
+export const MEMBERS_CSV_TEMPLATE =
+  'nombre,telefono,red_social,email,estado,sponsor,volumen,fecha_inicio,proxima_accion,fecha_proximo_seguimiento,notas\n' +
+  'Paula Domínguez,5493425482222,instagram.com/paula.dominguez,paula@example.com,con cuenta,,420,2026-06-01,Revisar el cierre del mes,2026-10-20,Líder del equipo\n' +
+  'Lautaro Quiroga,,instagram.com/lautaro.q,,nodo sombra,Paula Domínguez,260,2026-07-11,,,\n';
 
 /** Parser CSV (RFC 4180): comillas, comillas escapadas "" y saltos de línea dentro de campos. */
 export function parseCsv(text: string): string[][] {
@@ -46,19 +62,34 @@ const norm = (s: string) =>
 /** Encabezados del formato anterior (un solo campo): se reparte en teléfono / red social / email. */
 const LEGACY_METHOD = ['medio_de_contacto', 'medio_contacto', 'medio', 'contacto'];
 
-const HEADERS: Record<keyof ContactInput, string[]> = {
-  name: ['nombre', 'name', 'prospecto', 'nombre_y_apellido', 'apellido_y_nombre'],
+// Alias de encabezados comunes a prospectos y socios.
+const COMMON_HEADERS = {
+  name: ['nombre', 'name', 'prospecto', 'socio', 'integrante', 'nombre_y_apellido', 'apellido_y_nombre'],
   phone: ['telefono', 'tel', 'celular', 'whatsapp', 'movil', 'phone'],
   social: ['red_social', 'redes_sociales', 'red', 'social', 'instagram', 'ig', 'link', 'facebook'],
   email: ['email', 'e_mail', 'mail', 'correo', 'correo_electronico'],
-  category: ['categoria', 'category', 'tipo'],
-  temperature: ['temperatura', 'temperature'],
-  stage: ['etapa', 'stage'],
-  result: ['resultado', 'result', 'estado'],
   notes: ['notas', 'nota', 'notes', 'observaciones', 'comentarios'],
   nextAction: ['proxima_accion', 'next_action', 'accion'],
   nextActionDate: ['fecha_proximo_seguimiento', 'proximo_seguimiento', 'fecha_seguimiento', 'fecha_proxima_accion', 'fecha'],
 };
+
+const CONTACT_HEADERS: Record<keyof ContactInput, string[]> = {
+  ...COMMON_HEADERS,
+  category: ['categoria', 'category', 'tipo'],
+  temperature: ['temperatura', 'temperature'],
+  stage: ['etapa', 'stage'],
+  result: ['resultado', 'result', 'estado'],
+};
+
+const MEMBER_HEADERS = {
+  ...COMMON_HEADERS,
+  // en la plantilla de socios "fecha" suele ser la de inicio, así que no se toma como fecha de seguimiento
+  nextActionDate: COMMON_HEADERS.nextActionDate.filter((h) => h !== 'fecha'),
+  status: ['estado', 'status', 'tipo'],
+  sponsor: ['sponsor', 'patrocinador', 'invitado_por', 'referente', 'lider', 'reclutado_por'],
+  monthlyVolume: ['volumen', 'volumen_mensual', 'volumen_del_mes', 'vol'],
+  startDate: ['fecha_inicio', 'fecha_de_inicio', 'inicio', 'desde', 'fecha_ingreso', 'ingreso', 'fecha'],
+} as const;
 
 const VALUE_ALIASES: Record<string, Record<string, string>> = {
   category: { negocio: 'negocio', cliente: 'cliente', producto: 'cliente' },
@@ -71,11 +102,16 @@ const VALUE_ALIASES: Record<string, Record<string, string>> = {
     abierto: 'abierto', cliente: 'cliente', recurrente: 'recurrente', cliente_recurrente: 'recurrente', equipo: 'equipo',
     entro_al_equipo: 'equipo', despues: 'despues', ahora_no: 'despues', no: 'no',
   },
+  status: {
+    shadow: 'shadow', sombra: 'shadow', nodo_sombra: 'shadow', sin_cuenta: 'shadow',
+    registered: 'registered', registrado: 'registered', con_cuenta: 'registered', cuenta: 'registered',
+  },
 };
-const ALLOWED = { category: CATEGORIES, temperature: TEMPERATURES, stage: STAGES, result: RESULTS } as const;
+const ALLOWED = { category: CATEGORIES, temperature: TEMPERATURES, stage: STAGES, result: RESULTS, status: MEMBER_STATUSES } as const;
 const FIELD_LABEL: Record<string, string> = {
   name: 'nombre', phone: 'teléfono', social: 'red social', email: 'email', category: 'categoría', temperature: 'temperatura', stage: 'etapa',
   result: 'resultado', notes: 'notas', nextAction: 'próxima acción', nextActionDate: 'fecha de seguimiento',
+  status: 'estado', sponsor: 'sponsor', monthlyVolume: 'volumen', startDate: 'fecha de inicio',
 };
 
 function parseDate(v: string): string | null {
@@ -91,63 +127,94 @@ function parseDate(v: string): string | null {
   return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-export interface ImportRow {
+/** "1250", "1.250", "1.250,50", "1250.5" → string numérico para Zod; texto no numérico se deja tal cual para que falle la validación. */
+function parseNumber(v: string): string {
+  const s = v.trim().replace(/^\$\s*/, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) return s.replace(/\./g, '').replace(',', '.');
+  if (/^\d+,\d+$/.test(s)) return s.replace(',', '.');
+  return s;
+}
+
+export interface ImportRow<T> {
   line: number; // número de línea en el archivo (1 = encabezado)
-  input?: ContactInput;
+  input?: T;
   errors: string[];
 }
-export interface ImportParse {
-  rows: ImportRow[];
+export interface ImportParse<T> {
+  rows: ImportRow<T>[];
   ignoredColumns: string[];
   fatal?: string;
 }
 
-export function parseContactsCsv(text: string): ImportParse {
+/** Socio a importar: los datos del formulario más el nombre de su sponsor (se resuelve a un id al guardar). */
+export type MemberImport = TeamMemberInput & { sponsorName: string };
+
+type Fields = Record<string, readonly string[]>;
+
+/** Detecta las columnas por encabezado y valida lo común a cualquier importación. */
+function readTable(text: string, headers: Fields, withLegacy: boolean) {
   const table = parseCsv(text);
-  if (table.length === 0) return { rows: [], ignoredColumns: [], fatal: 'El archivo está vacío.' };
+  if (table.length === 0) return { fatal: 'El archivo está vacío.' } as const;
 
   const header = table[0]!.map(norm);
-  const colOf: Partial<Record<keyof ContactInput, number>> = {};
-  (Object.keys(HEADERS) as (keyof ContactInput)[]).forEach((field) => {
-    const idx = header.findIndex((h) => HEADERS[field].includes(h));
-    if (idx >= 0) colOf[field] = idx;
-  });
-  const legacyCol = header.findIndex((h) => LEGACY_METHOD.includes(h));
-  const used = new Set([...Object.values(colOf), ...(legacyCol >= 0 ? [legacyCol] : [])]);
-  const ignoredColumns = table[0]!.filter((_, i) => !used.has(i) && header[i] !== '');
-
-  if (colOf.name === undefined) {
-    return { rows: [], ignoredColumns, fatal: 'No encontré la columna "nombre" en el encabezado (primera fila).' };
+  const colOf: Record<string, number> = {};
+  const taken = new Set<number>();
+  for (const field of Object.keys(headers)) {
+    const idx = header.findIndex((h, i) => !taken.has(i) && headers[field]!.includes(h));
+    if (idx >= 0) { colOf[field] = idx; taken.add(idx); }
   }
-  if (table.length === 1) return { rows: [], ignoredColumns, fatal: 'El archivo solo tiene encabezado, sin filas de datos.' };
-  if (table.length - 1 > MAX_IMPORT_ROWS) {
-    return { rows: [], ignoredColumns, fatal: `El archivo tiene ${table.length - 1} filas; el máximo por importación es ${MAX_IMPORT_ROWS}.` };
-  }
+  const legacyCol = withLegacy ? header.findIndex((h) => LEGACY_METHOD.includes(h)) : -1;
+  if (legacyCol >= 0) taken.add(legacyCol);
+  const ignoredColumns = table[0]!.filter((_, i) => !taken.has(i) && header[i] !== '');
 
-  const rows: ImportRow[] = table.slice(1).map((cells, i) => {
-    const get = (f: keyof ContactInput) => (colOf[f] === undefined ? '' : (cells[colOf[f]] ?? '').trim());
+  const fail = (fatal: string) => ({ fatal, ignoredColumns }) as const;
+  if (colOf.name === undefined) return fail('No encontré la columna "nombre" en el encabezado (primera fila).');
+  if (table.length === 1) return fail('El archivo solo tiene encabezado, sin filas de datos.');
+  if (table.length - 1 > MAX_IMPORT_ROWS) return fail(`El archivo tiene ${table.length - 1} filas; el máximo por importación es ${MAX_IMPORT_ROWS}.`);
+  return { cells: table.slice(1), colOf, legacyCol, ignoredColumns } as const;
+}
+
+function zodErrors(error: { issues: { path: (string | number)[]; message: string }[] }, errors: string[]) {
+  for (const issue of error.issues) {
+    const key = String(issue.path[0] ?? '');
+    if (!errors.some((e) => e.startsWith(FIELD_LABEL[key] ?? '\0'))) errors.push(`${FIELD_LABEL[key] ?? key}: ${issue.message}`);
+  }
+}
+
+/** Mapea un valor con alias (ej. "Fría" → "frio"); devuelve '' si no hay valor y null (con error) si no es válido. */
+function mapValue(field: 'category' | 'temperature' | 'stage' | 'result' | 'status', raw: string, errors: string[]): string {
+  if (!raw) return '';
+  const mapped = VALUE_ALIASES[field]![norm(raw)];
+  if (mapped && (ALLOWED[field] as readonly string[]).includes(mapped)) return mapped;
+  const options = field === 'status' ? 'nodo sombra, con cuenta' : (ALLOWED[field] as readonly string[]).join(', ');
+  errors.push(`${FIELD_LABEL[field]} "${raw}" no es válido (usá: ${options})`);
+  return '';
+}
+
+function normalizePhone(draft: Record<string, string>) {
+  // normaliza a solo dígitos; si trae letras, queda como está y falla la validación
+  if (draft.phone && /^\+?[\d\s().-]+$/.test(draft.phone)) draft.phone = phoneDigits(draft.phone);
+}
+
+export function parseContactsCsv(text: string): ImportParse<ContactInput> {
+  const t = readTable(text, CONTACT_HEADERS, true);
+  if ('fatal' in t) return { rows: [], ignoredColumns: t.ignoredColumns ?? [], fatal: t.fatal };
+  const { cells, colOf, legacyCol } = t;
+
+  const rows = cells.map((row, i): ImportRow<ContactInput> => {
+    const get = (f: string) => (colOf[f] === undefined ? '' : (row[colOf[f]] ?? '').trim());
     const errors: string[] = [];
     const draft: Record<string, string> = {
       name: get('name'), phone: get('phone'), social: get('social'), email: get('email'), notes: get('notes'), nextAction: get('nextAction'),
       category: 'negocio', temperature: 'tibio', stage: 'conversacion', result: 'abierto', nextActionDate: '',
     };
-
     if (legacyCol >= 0) {
-      const legacy = splitContactMethod(cells[legacyCol] ?? '');
+      const legacy = splitContactMethod(row[legacyCol] ?? '');
       for (const k of ['phone', 'social', 'email'] as const) draft[k] ||= legacy[k];
     }
-    if (draft.phone) {
-      const digits = phoneDigits(draft.phone);
-      if (/^\+?[\d\s().-]+$/.test(draft.phone)) draft.phone = digits; // normaliza; si trae letras, falla la validación
-    }
+    normalizePhone(draft);
 
-    for (const f of ['category', 'temperature', 'stage', 'result'] as const) {
-      const raw = get(f);
-      if (!raw) continue;
-      const mapped = VALUE_ALIASES[f]![norm(raw)];
-      if (mapped && (ALLOWED[f] as readonly string[]).includes(mapped)) draft[f] = mapped;
-      else errors.push(`${FIELD_LABEL[f]} "${raw}" no es válido (usá: ${(ALLOWED[f] as readonly string[]).join(', ')})`);
-    }
+    for (const f of ['category', 'temperature', 'stage', 'result'] as const) draft[f] = mapValue(f, get(f), errors) || draft[f]!;
     const rawDate = get('nextActionDate');
     if (rawDate) {
       const date = parseDate(rawDate);
@@ -156,14 +223,46 @@ export function parseContactsCsv(text: string): ImportParse {
     }
 
     const parsed = contactInputSchema.safeParse(draft);
-    if (!parsed.success) {
-      for (const issue of parsed.error.issues) {
-        const key = String(issue.path[0] ?? '');
-        if (!errors.some((e) => e.startsWith(FIELD_LABEL[key] ?? '\0'))) errors.push(`${FIELD_LABEL[key] ?? key}: ${issue.message}`);
-      }
-    }
+    if (!parsed.success) zodErrors(parsed.error, errors);
     return { line: i + 2, ...(errors.length === 0 && parsed.success ? { input: parsed.data } : {}), errors };
   });
+  return { rows, ignoredColumns: t.ignoredColumns };
+}
 
-  return { rows, ignoredColumns };
+export function parseMembersCsv(text: string): ImportParse<MemberImport> {
+  const t = readTable(text, MEMBER_HEADERS, true);
+  if ('fatal' in t) return { rows: [], ignoredColumns: t.ignoredColumns ?? [], fatal: t.fatal };
+  const { cells, colOf, legacyCol } = t;
+  const today = todayStr();
+
+  const rows = cells.map((row, i): ImportRow<MemberImport> => {
+    const get = (f: string) => (colOf[f] === undefined ? '' : (row[colOf[f]] ?? '').trim());
+    const errors: string[] = [];
+    const draft: Record<string, string | null> = {
+      name: get('name'), phone: get('phone'), social: get('social'), email: get('email'), notes: get('notes'), nextAction: get('nextAction'),
+      status: 'shadow', sponsorId: null, monthlyVolume: parseNumber(get('monthlyVolume')) || '0', startDate: today, nextActionDate: '',
+    };
+    if (legacyCol >= 0) {
+      const legacy = splitContactMethod(row[legacyCol] ?? '');
+      for (const k of ['phone', 'social', 'email'] as const) draft[k] ||= legacy[k];
+    }
+    normalizePhone(draft as Record<string, string>);
+    draft.status = mapValue('status', get('status'), errors) || 'shadow';
+
+    for (const [field, label] of [['startDate', 'fecha de inicio'], ['nextActionDate', 'fecha de seguimiento']] as const) {
+      const raw = get(field);
+      if (!raw) continue;
+      const date = parseDate(raw);
+      if (date === null) errors.push(`${label} "${raw}" no es válida (usá AAAA-MM-DD o DD/MM/AAAA)`);
+      else draft[field] = date;
+    }
+
+    const parsed = teamMemberInputSchema.safeParse(draft);
+    if (!parsed.success) zodErrors(parsed.error, errors);
+    // "yo" o vacío = reclutado directo; cualquier otro valor es el nombre del sponsor
+    const sponsorRaw = get('sponsor');
+    const sponsorName = ['', 'yo', 'directo', 'ninguno', '-'].includes(norm(sponsorRaw).replace(/_/g, '')) ? '' : sponsorRaw;
+    return { line: i + 2, ...(errors.length === 0 && parsed.success ? { input: { ...parsed.data, sponsorName } } : {}), errors };
+  });
+  return { rows, ignoredColumns: t.ignoredColumns };
 }

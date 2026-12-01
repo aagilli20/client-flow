@@ -17,9 +17,11 @@
     "test": "vitest run --exclude tests/rules",
     "test:rules": "npx firebase-tools emulators:exec --only firestore --project demo-clientflow \"vitest run tests/rules\"",
     "emulators": "npx firebase-tools emulators:start --project demo-clientflow",
-    "seed": "tsx scripts/seed.ts"
+    "seed": "tsx scripts/seed.ts",
+    "eval:ai": "tsx --env-file=.env scripts/eval-ai.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "@hookform/resolvers": "^5.9.1",
     "@next/third-parties": "^15.1.0",
     "@radix-ui/react-accordion": "^1.2.1",

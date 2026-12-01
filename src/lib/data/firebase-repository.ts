@@ -2,6 +2,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -42,10 +43,14 @@ function toDomain<K extends CollectionName>(id: string, data: DocumentData): Col
   return out as unknown as CollectionMap[K];
 }
 
-function toFirestore(data: Record<string, unknown>) {
+function toFirestore(data: Record<string, unknown>, forUpdate = false) {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
-    if (v === undefined) continue; // Firestore rechaza undefined
+    // Firestore rechaza undefined: al crear se omite; al editar, undefined significa "vaciar el campo".
+    if (v === undefined) {
+      if (forUpdate) out[k] = deleteField();
+      continue;
+    }
     out[k] = (INSTANT_FIELDS as readonly string[]).includes(k) && typeof v === 'string' ? Timestamp.fromDate(new Date(v)) : v;
   }
   return out;
@@ -84,7 +89,7 @@ export function createFirebaseRepository(uid: string): Repository {
     },
 
     async update(col, id, patch) {
-      await updateDoc(doc(db, col, id), { ...toFirestore(patch as Record<string, unknown>), updatedAt: serverTimestamp() });
+      await updateDoc(doc(db, col, id), { ...toFirestore(patch as Record<string, unknown>, true), updatedAt: serverTimestamp() });
     },
 
     async remove(col, id) {

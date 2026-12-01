@@ -65,7 +65,7 @@ Colecciones raíz; **cada documento lleva `userId`** (uid del dueño) y las regl
 |---|---|---|
 | `users` | `{uid}` | `displayName`, `sponsorName?`, `goals{conversations,followUps,posts}`, timestamps |
 | `contacts` | auto | `name`, `phone?` (solo dígitos con código de país), `social?` (URL o dominio), `email?`, `category` (negocio/cliente), `temperature` (frio/tibio/caliente), `stage` (conversacion/seguimiento/presentacion/propuesta), `result` (abierto/cliente/recurrente/equipo/despues/no), `notes?`, `nextAction?`, `nextActionDate?`, `followUpsCount`, `lastActionDate?` |
-| `team_members` | auto | `name`, `status` (shadow/registered), `sponsorId` (id de otro miembro o `null` = directo), `monthlyVolume`, `startDate`, `checklist[]` |
+| `team_members` | auto | `name`, `status` (shadow/registered), `sponsorId` (id de otro miembro o `null` = directo), `monthlyVolume`, `startDate`, `checklist[]`, `phone?`, `social?`, `email?`, `notes?`, `nextAction?`, `nextActionDate?`, `followUpsCount?`, `lastActionDate?` |
 | `social_posts` | auto | `date`, `category` (negocio/producto/estilo_vida), `note?` |
 | `focus_metrics` | auto | `name`, `monthlyTarget`, `currentValue`, `weight` (1-5), `month` (`YYYY-MM`) |
 | `daily_activities` | `{uid}_{YYYY-MM-DD}` | `date`, `conversations`, `followUps`, `posts` |
@@ -102,6 +102,44 @@ Para sembrar un proyecto real: `GOOGLE_APPLICATION_CREDENTIALS=./service-account
 ### Costos y rendimiento de Firestore
 Lecturas puntuales (`getDocs`) con `where(userId)` + `orderBy` + `limit(500)`; **sin listeners en tiempo real** (no aportan valor en una app de un solo usuario y multiplican lecturas). Las mutaciones actualizan el estado local sin releer, los contadores diarios usan `increment()` sin leer, y el dashboard hace 3 consultas acotadas (90 días de actividad, contactos, equipo). Pendiente si el volumen crece: paginación por cursores en Prospectos (hoy el filtrado/orden es en cliente sobre ≤500 documentos).
 
+## 6 bis. Sugerencias de mensajes con IA
+
+El botón ✨ **Sugerir mensaje** (en cada prospecto abierto y en cada integrante de Equipo) arma 3 opciones —cercano, directo y breve— de mensaje de seguimiento en español rioplatense, por WhatsApp, Instagram o email. También contesta objeciones si pegás lo que respondió la persona. El usuario revisa y edita antes de enviar: **nada se manda solo**.
+
+**Activarlo** (en el entorno del **servidor**: `.env` local y variables de Vercel; *nunca* con prefijo `NEXT_PUBLIC_`). Sin ninguna clave, el botón avisa que la función no está configurada.
+
+| Proveedor | Variable | Modelo por defecto | Notas |
+|---|---|---|---|
+| **Vercel AI Gateway** (recomendado para probar) | `AI_GATEWAY_API_KEY` | `google/gemini-2.5-flash-lite` | Una clave para modelos de varios proveedores (`proveedor/modelo`). Clave: Vercel → AI Gateway → API Keys → Create key. |
+| Anthropic directo | `ANTHROPIC_API_KEY` | `claude-opus-5-5` | Crédito prepago en la consola de Anthropic. |
+
+Si hay las dos claves gana el gateway; `AI_PROVIDER=anthropic|gateway` fuerza uno. `AI_MODEL` cambia el modelo. Límites por usuario: `AI_LIMIT_PER_HOUR` (20) y `AI_LIMIT_PER_DAY` (60). `AI_ALLOW_DEMO=true` (solo desarrollo) permite usarla sin login en modo demo.
+
+**Créditos y costo.** La documentación de Vercel indica que cada equipo tiene un *crédito mensual incluido* que empieza con el primer pedido (monto y modelos incluidos: ver el panel del gateway, no figuran fijos acá) y que sin saldo la API responde **402**; la app lo muestra como "Se agotó el crédito de IA" y deja de ofrecer reintentar. Si comprás crédito, el crédito gratis mensual deja de aplicar.
+
+**Modelos económicos** (se cambia con `AI_MODEL`; **no está confirmado cuáles entran en el crédito gratis de Vercel**: el panel del gateway lo indica; precios de lista en US$ por millón de tokens de entrada / salida, tomados de la lista pública `https://ai-gateway.vercel.sh/v1/models`; confirmalos en el panel):
+
+| `AI_MODEL` | Entrada / salida | Comentario |
+|---|---|---|
+| `google/gemini-2.5-flash-lite` (por defecto) | 0,10 / 0,40 | El del ejemplo de Vercel. |
+| `anthropic/claude-haiku-5.5` | 0,10 / 0,50 | Claude más barato; razona por defecto. |
+| `openai/gpt-4.1-nano` | 0,10 / 0,40 | No razona: respuesta simple y predecible. |
+| `openai/gpt-5-nano` | 0,05 / 0,40 | El más barato; razona (los tokens de "pensar" también se cobran). |
+| `openai/gpt-4o-mini` | 0,15 / 0,60 | Clásico y estable. |
+
+Evitá los ids terminados en `-batch` (son asíncronos) y en `-fast` (más caros). Una sugerencia usa del orden de 600 tokens de entrada y 250 de salida (estimado, sin medir): con cualquiera de estos modelos son fracciones de centavo. `npm run eval:ai` imprime el uso real de tokens y el costo estimado, y sirve para comparar modelos con `AI_MODEL=… npm run eval:ai`.
+
+**Cómo está armado**
+- `POST /api/ai/suggest-message` ([ruta](src/app/api/ai/suggest-message/route.ts)) → núcleo testeable en `src/lib/ai/handler.ts`: autenticar → validar → ¿IA configurada? → límite de uso → modelo.
+- **Proveedores intercambiables** detrás de una interfaz (`ModelClient`): `gateway.ts` (HTTP compatible con OpenAI Chat Completions, salida `json_schema`; si el modelo rechaza algún parámetro reintenta con el pedido mínimo y no manda `temperature`, que los modelos de razonamiento rechazan) y `anthropic.ts` (SDK oficial). La elección está en `provider.ts`.
+- **Autenticación:** el navegador manda su ID token de Firebase y el servidor lo verifica con `firebase-admin` (solo necesita el `projectId`). En modo demo la ruta responde 403 salvo `AI_ALLOW_DEMO=true`, para que nadie gaste tu crédito.
+- **Privacidad:** al proveedor de IA viajan solo el **nombre de pila**, etapa, temperatura, notas, próxima acción, cantidad de seguimientos y días desde el último contacto (más lo que pegues como respuesta). **No** viajan apellido, teléfono, email ni usuario de redes. Los logs registran proveedor, tokens y tipo de pedido, nunca el contenido.
+- **Prompt:** reglas para no inventar hechos, no prometer ingresos, no hacer afirmaciones de salud y no presionar. Todo texto del usuario va entre etiquetas y se declara como dato, no instrucción; se quitan `<` y `>` para que nadie cierre las etiquetas.
+- **Errores:** crédito agotado (`quota`), servicio ocupado, rechazo del modelo (`refusal`/`content_filter`) y salida inválida se muestran con mensajes claros.
+- **Límite de uso:** en memoria, por usuario y por instancia del servidor; en Vercel es un freno de mejor esfuerzo, no una cuota exacta.
+
+**Evaluación:** `npm run eval:ai` corre 24 casos de [tests/ai/cases.json](tests/ai/cases.json) (objeciones, salud, ingresos, socios, inyección de prompts) contra el modelo real del proveedor configurado y revisa por reglas: largo, voseo, placeholders, promesas de ingresos, afirmaciones de salud, emojis e inyección. **Usa crédito**; `--tag=salud` filtra y `--show` imprime los mensajes. Sirve para comparar modelos baratos entre sí (`AI_MODEL=…`) antes de elegir uno; la calidad "humana" se revisa leyendo la salida.
+
 ## 7. Scripts
 
 | Comando | Qué hace |
@@ -111,6 +149,7 @@ Lecturas puntuales (`getDocs`) con `where(userId)` + `orderBy` + `limit(500)`; *
 | `npm test` | Tests unitarios (Vitest) |
 | `npm run test:rules` | Tests de reglas contra el emulador de Firestore (**requiere Java**) |
 | `npm run emulators` / `npm run seed` | Emuladores / seed Admin SDK |
+| `npm run eval:ai` | Evaluación de las sugerencias con IA contra el modelo real (**usa crédito**) |
 
 ## 8. Producción
 
@@ -148,7 +187,9 @@ UI → hooks (`useCollection`) → `Repository` → Firestore **o** localStorage
 - **Auth**: registro, login, logout, recuperación de contraseña, sesión persistente, guard de rutas, errores traducidos (Firebase o demo).
 - **Inicio**: frase del día, racha, 3 anillos con +/− (metas configurables), alerta de prospectos parados, agenda de hoy/mañana, resumen del mes, calendario mensual con estado de consistencia, rendición de cuentas (copiar / WhatsApp).
 - **Prospectos**: CRUD, búsqueda, filtros (estado, categoría, temperatura, etapa), orden, paginación, selección y acciones masivas (cambiar temperatura / eliminar), "registrar seguimiento", tabla en desktop y cards en mobile.
-- **Equipo**: árbol por sponsor, nodos sombra, checklist de avance, volumen, alta/edición/baja (los hijos pasan al sponsor del eliminado).
+- **Equipo**: árbol por sponsor, nodos sombra, checklist de avance, volumen, alta/edición/baja (los hijos pasan al sponsor del eliminado). Cada integrante tiene teléfono / red social / email (botones **Ir**), notas, próxima acción y fecha, botón **Seguimiento** (suma al anillo) y aviso "Sin seguimiento" (acción vencida, o más de 21 días sin movimiento).
+- **Importar socios (CSV)**: botón *Importar* en Equipo, con plantilla descargable. Columnas: nombre, telefono, red_social, email, estado (nodo sombra / con cuenta), sponsor (nombre de otro socio, incluso uno del mismo archivo; vacío = directo), volumen, fecha_inicio, proxima_accion, fecha_proximo_seguimiento y notas. Vista previa con errores por línea; los nombres que ya existen se omiten; un sponsor que no se encuentra deja al socio como reclutado directo.
+- **Prospecto → Equipo**: el botón *Pasar a Equipo* de un prospecto de negocio crea el integrante (nodo sombra, con sus datos de contacto y notas), evita duplicados por teléfono o nombre y marca el prospecto como "Entró al equipo". Inicio suma los seguimientos de socios a la agenda y a la alerta.
 - **Social**: registro por mes y categoría, contadores, alta/baja; suma al anillo de publicaciones si es de hoy.
 - **Mes**: métricas de foco con peso, progreso ponderado, +/−, navegación por mes.
 - **Estados**: loading (skeletons), empty, error (con reintento y "permiso denegado"), éxito/error por toast, diálogos de confirmación.

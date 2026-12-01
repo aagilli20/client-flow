@@ -3,8 +3,8 @@
 import React from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { ExternalLink } from 'lucide-react';
 import { emailLink, phoneLink, socialLink } from '@/lib/contact-link';
+import { GoButton } from '@/components/app/channels';
 import { Field, Spinner } from '@/components/app/shared';
 import {
   CATEGORIES,
@@ -144,17 +144,5 @@ export default function ProspectForm({
         </button>
       </div>
     </form>
-  );
-}
-
-function GoButton({ href, title, empty }: { href: string | null; title: string; empty: string }) {
-  return href ? (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="btn-ghost shrink-0" title={title}>
-      Ir <ExternalLink className="h-3.5 w-3.5" />
-    </a>
-  ) : (
-    <span aria-disabled="true" className="btn-ghost shrink-0 cursor-not-allowed opacity-50" title={empty}>
-      Ir <ExternalLink className="h-3.5 w-3.5" />
-    </span>
   );
 }

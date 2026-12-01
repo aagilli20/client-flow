@@ -30,14 +30,40 @@ export interface SeedData {
 
 const iso = (day: string, hour = 12) => `${day}T${String(hour).padStart(2, '0')}:00:00.000Z`;
 
-/** Medios de contacto ficticios (teléfonos 5491100xxxxx, dominios example.com) según el canal del prospecto. */
+/** Medios de contacto ficticios (teléfonos 5491100xxxxxx, dominios example.com) según el canal del prospecto. */
 function channelsFor(name: string, method: string, i: number) {
   const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, '.');
-  const phone = `5491100${String(10000 + i * 137).slice(0, 5)}`;
+  const phone = `5491100${String(100000 + i * 137).slice(0, 6)}`;
   if (method === 'Instagram') return { social: `instagram.com/${slug}`, ...(i % 3 === 0 ? { phone } : {}) };
   if (method === 'Facebook') return { social: `facebook.com/${slug}` };
   if (method === 'Teléfono') return { phone, ...(i % 2 === 0 ? { email: `${slug}@example.com` } : {}) };
   return { phone };
+}
+
+/** Contacto y seguimiento ficticios de un integrante: algunos vencidos, otros para hoy, y uno sin movimiento hace semanas. */
+function memberFollowUp(name: string, i: number, d: (offset: number) => string) {
+  const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, '.');
+  const next: Record<number, [number, string]> = {
+    0: [-2, 'Revisar el cierre del mes'],
+    1: [0, 'Llamar por su primera presentación'],
+    3: [3, 'Acompañar su reunión de equipo'],
+    5: [-6, 'Preguntar cómo va con su gente'],
+  };
+  const notes: Record<number, string> = {
+    0: 'Líder del equipo. Prefiere que la llamen por la mañana.',
+    2: 'Está con poco tiempo por trabajo. Retomar cuando baje la carga.',
+    6: 'Recién se suma: ayudarla a armar su lista de contactos.',
+  };
+  return {
+    phone: `5491100${String(200000 + i * 173).slice(0, 6)}`,
+    ...(i % 2 === 0 ? { social: `instagram.com/${slug}` } : {}),
+    ...(i % 3 === 0 ? { email: `${slug}@example.com` } : {}),
+    ...(notes[i] ? { notes: notes[i] } : {}),
+    ...(next[i] ? { nextAction: next[i][1] } : {}),
+    nextActionDate: next[i] ? d(next[i][0]) : '',
+    followUpsCount: i + 2,
+    lastActionDate: `${i === 2 ? d(-25) : d(-(i + 1))}T15:00:00.000Z`,
+  };
 }
 
 export function buildSeed(uid: string, now = new Date()): SeedData {
@@ -90,7 +116,7 @@ export function buildSeed(uid: string, now = new Date()): SeedData {
   const tm: [string, string | null, MemberStatus, number, number, ChecklistKey[]][] = [
     ['Paula Domínguez', null, 'registered', 420, 120, ['lista', 'invitaciones', 'presentacion', 'primera_venta']],
     ['Tomás Villalba', null, 'registered', 180, 20, ['lista', 'invitaciones', 'presentacion']],
-    ['Marina Ibáñez', null, 'shadow', 90, 6, ['lista', 'invitaciones']],
+    ['Marina Ibáñez', null, 'shadow', 90, 40, ['lista', 'invitaciones']],
     ['Lautaro Quiroga', 'Paula Domínguez', 'registered', 260, 85, ['lista', 'invitaciones', 'presentacion', 'primera_venta']],
     ['Abril Santoro', 'Paula Domínguez', 'shadow', 60, 9, ['lista']],
     ['Gonzalo Ferreyra', 'Lautaro Quiroga', 'shadow', 120, 40, ['lista', 'invitaciones', 'presentacion', 'primera_venta']],
@@ -107,6 +133,7 @@ export function buildSeed(uid: string, now = new Date()): SeedData {
     monthlyVolume: volume,
     startDate: d(-ago),
     checklist,
+    ...memberFollowUp(name, i, d),
     createdAt: iso(d(-ago), 9),
     updatedAt: iso(d(-ago), 9),
   }));

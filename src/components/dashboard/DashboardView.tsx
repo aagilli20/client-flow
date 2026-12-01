@@ -13,6 +13,7 @@ import {
   buildReport,
   computeStreak,
   dayStatus,
+  isMemberStalled,
   isStalled,
   monthSummary,
   ringPercent,
@@ -64,14 +65,20 @@ export default function DashboardView() {
   const todayAct = activities.find((a) => a.date === today);
   const streak = useMemo(() => computeStreak(activities, goals, today), [activities, goals, today]);
   const stalled = useMemo(() => contactsQ.data.filter((c) => isStalled(c, today)), [contactsQ.data, today]);
-  const agenda = useMemo(
-    () =>
-      contactsQ.data
-        .filter((c) => c.result === 'abierto' && c.nextActionDate && c.nextActionDate <= addDays(today, 1))
-        .sort((a, b) => a.nextActionDate!.localeCompare(b.nextActionDate!))
-        .slice(0, 5),
-    [contactsQ.data, today],
-  );
+  const stalledMembers = useMemo(() => teamQ.data.filter((m) => isMemberStalled(m, today)), [teamQ.data, today]);
+  /** Seguimientos de hoy y mañana (y vencidos) de prospectos abiertos y de integrantes del equipo. */
+  const agenda = useMemo(() => {
+    const limit = addDays(today, 1);
+    const items = [
+      ...contactsQ.data
+        .filter((c) => c.result === 'abierto' && c.nextActionDate && c.nextActionDate <= limit)
+        .map((c) => ({ key: `c-${c.id}`, name: c.name, date: c.nextActionDate!, socio: false })),
+      ...teamQ.data
+        .filter((m) => m.nextActionDate && m.nextActionDate <= limit)
+        .map((m) => ({ key: `m-${m.id}`, name: m.name, date: m.nextActionDate!, socio: true })),
+    ];
+    return items.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 6);
+  }, [contactsQ.data, teamQ.data, today]);
   const summary = useMemo(() => monthSummary(contactsQ.data, teamQ.data, monthOf(today)), [contactsQ.data, teamQ.data, today]);
   const closedRings = RINGS.filter((r) => ringPercent(todayAct, r.field, goals) >= 100).length;
   const name = (settings.displayName || user?.displayName || '').split(' ')[0] ?? '';
@@ -164,13 +171,20 @@ export default function DashboardView() {
         {/* Alertas + agenda */}
         <section className="flex flex-col gap-4" aria-label="Atención">
           <Link
-            href={`/${locale}/prospects${stalled.length ? '?filter=stalled' : ''}`}
-            className={cn('card flex flex-col items-center justify-center gap-1 p-5 text-center transition-colors hover:border-orange-300', stalled.length > 0 && 'border-yellow-200 bg-yellow-50/60')}
+            href={`/${locale}${stalled.length || !stalledMembers.length ? `/prospects${stalled.length ? '?filter=stalled' : ''}` : '/onboarding'}`}
+            className={cn('card flex flex-col items-center justify-center gap-1 p-5 text-center transition-colors hover:border-orange-300', (stalled.length > 0 || stalledMembers.length > 0) && 'border-yellow-200 bg-yellow-50/60')}
           >
-            <AlertCircle className={cn('h-7 w-7', stalled.length ? 'text-yellow-500' : 'text-green-500')} />
-            <h3 className="mt-1 font-semibold">{stalled.length ? '¡Atención!' : 'Todo al día'}</h3>
+            <AlertCircle className={cn('h-7 w-7', stalled.length || stalledMembers.length ? 'text-yellow-500' : 'text-green-500')} />
+            <h3 className="mt-1 font-semibold">{stalled.length || stalledMembers.length ? '¡Atención!' : 'Todo al día'}</h3>
             <p className="text-sm text-muted-foreground">
-              {loading ? 'Cargando…' : stalled.length ? `${stalled.length} ${stalled.length === 1 ? 'prospecto parado' : 'prospectos parados'}. Tocá para verlos.` : 'No tenés prospectos parados.'}
+              {loading
+                ? 'Cargando…'
+                : stalled.length || stalledMembers.length
+                  ? [
+                      stalled.length ? `${stalled.length} ${stalled.length === 1 ? 'prospecto parado' : 'prospectos parados'}` : '',
+                      stalledMembers.length ? `${stalledMembers.length} ${stalledMembers.length === 1 ? 'socio sin seguimiento' : 'socios sin seguimiento'}` : '',
+                    ].filter(Boolean).join(' y ') + '. Tocá para verlos.'
+                  : 'No tenés prospectos parados ni socios sin seguimiento.'}
             </p>
           </Link>
           <div className="card flex-1 p-5">
@@ -179,10 +193,13 @@ export default function DashboardView() {
               <p className="text-sm text-muted-foreground">Sin seguimientos agendados.</p>
             ) : (
               <ul className="space-y-2.5">
-                {agenda.map((c) => (
-                  <li key={c.id} className="flex items-center justify-between gap-2 text-sm">
-                    <span className="truncate font-medium">{c.name}</span>
-                    <span className={cn('shrink-0 text-xs', c.nextActionDate! < today ? 'font-medium text-red-600' : 'text-muted-foreground')}>{relativeDay(c.nextActionDate!, today)}</span>
+                {agenda.map((a) => (
+                  <li key={a.key} className="flex items-center justify-between gap-2 text-sm">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-medium">{a.name}</span>
+                      {a.socio && <span className="badge-gray shrink-0">Socio</span>}
+                    </span>
+                    <span className={cn('shrink-0 text-xs', a.date < today ? 'font-medium text-red-600' : 'text-muted-foreground')}>{relativeDay(a.date, today)}</span>
                   </li>
                 ))}
               </ul>

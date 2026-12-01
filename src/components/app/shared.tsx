@@ -110,6 +110,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = 'Eliminar',
+  tone = 'danger',
   onConfirm,
 }: {
   open: boolean;
@@ -117,6 +118,7 @@ export function ConfirmDialog({
   title: string;
   description: string;
   confirmLabel?: string;
+  tone?: 'danger' | 'primary';
   onConfirm: () => Promise<void> | void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -130,7 +132,7 @@ export function ConfirmDialog({
             Cancelar
           </button>
           <button
-            className="btn-danger"
+            className={tone === 'danger' ? 'btn-danger' : 'btn-primary'}
             disabled={busy}
             onClick={async () => {
               setBusy(true);

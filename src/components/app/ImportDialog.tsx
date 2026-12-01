@@ -3,9 +3,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Download, FileUp } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { Spinner } from '@/components/app/shared';
-import { CSV_TEMPLATE, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, parseContactsCsv, type ImportParse } from '@/lib/csv-import';
-import type { Contact, ContactInput } from '@/lib/types';
+import { MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, type ImportParse } from '@/lib/csv-import';
+import { Spinner } from './shared';
 
 /** UTF-8; si el archivo viene de Excel en Windows-1252 se detecta por los caracteres de reemplazo. */
 async function readText(file: File) {
@@ -14,22 +13,32 @@ async function readText(file: File) {
   return utf8.includes('�') ? new TextDecoder('windows-1252').decode(buf) : utf8;
 }
 
-const key = (name: string) => name.trim().toLowerCase();
+export const nameKey = (name: string) => name.trim().toLowerCase();
 
-export default function ImportDialog({
-  open,
-  onOpenChange,
-  existing,
-  onImport,
-}: {
+interface Props<T> {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  existing: Contact[];
-  onImport: (rows: ContactInput[], onProgress: (done: number) => void) => Promise<void>;
-}) {
+  title: string;
+  singular: string;
+  plural: string;
+  /** Columnas reconocidas y reglas, en texto corrido. */
+  columnsHelp: string;
+  templateName: string;
+  template: string;
+  parse: (text: string) => ImportParse<T>;
+  /** Clave de duplicado (normalmente el nombre en minúsculas). */
+  keyOf: (item: T) => string;
+  existingKeys: string[];
+  onImport: (items: T[], onProgress: (done: number) => void) => Promise<void>;
+}
+
+/** Diálogo de importación CSV compartido por Prospectos y Equipo: elegir archivo, vista previa y confirmar. */
+export default function ImportDialog<T>({
+  open, onOpenChange, title, singular, plural, columnsHelp, templateName, template, parse, keyOf, existingKeys, onImport,
+}: Props<T>) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState('');
-  const [parsed, setParsed] = useState<ImportParse | null>(null);
+  const [parsed, setParsed] = useState<ImportParse<T> | null>(null);
   const [readError, setReadError] = useState('');
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -40,19 +49,19 @@ export default function ImportDialog({
   };
 
   const { valid, invalid, duplicates } = useMemo(() => {
-    const names = new Set(existing.map((c) => key(c.name)));
+    const known = new Set(existingKeys);
     const seen = new Set<string>();
-    const valid: ContactInput[] = [];
+    const valid: T[] = [];
     let duplicates = 0;
     for (const r of parsed?.rows ?? []) {
       if (!r.input) continue;
-      const k = key(r.input.name);
-      if (names.has(k) || seen.has(k)) { duplicates++; continue; }
+      const k = keyOf(r.input);
+      if (known.has(k) || seen.has(k)) { duplicates++; continue; }
       seen.add(k);
       valid.push(r.input);
     }
     return { valid, invalid: (parsed?.rows ?? []).filter((r) => !r.input), duplicates };
-  }, [parsed, existing]);
+  }, [parsed, existingKeys, keyOf]);
 
   const onFile = async (file?: File) => {
     reset();
@@ -60,16 +69,16 @@ export default function ImportDialog({
     if (file.size > MAX_IMPORT_BYTES) { setReadError('El archivo supera 1 MB.'); return; }
     try {
       setFileName(file.name);
-      setParsed(parseContactsCsv(await readText(file)));
+      setParsed(parse(await readText(file)));
     } catch {
       setReadError('No se pudo leer el archivo.');
     }
   };
 
   const downloadTemplate = () => {
-    const url = URL.createObjectURL(new Blob(['﻿' + CSV_TEMPLATE], { type: 'text/csv;charset=utf-8' }));
+    const url = URL.createObjectURL(new Blob(['﻿' + template], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a');
-    a.href = url; a.download = 'plantilla-prospectos.csv'; a.click();
+    a.href = url; a.download = templateName; a.click();
     URL.revokeObjectURL(url);
   };
 
@@ -80,6 +89,8 @@ export default function ImportDialog({
       await onImport(valid, setProgress);
       reset();
       onOpenChange(false);
+    } catch {
+      // el aviso de error lo muestra quien importa (toast); el diálogo queda abierto para reintentar
     } finally {
       setBusy(false);
     }
@@ -88,7 +99,7 @@ export default function ImportDialog({
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!busy) { onOpenChange(o); if (!o) reset(); } }}>
       <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
-        <DialogTitle>Importar prospectos</DialogTitle>
+        <DialogTitle>{title}</DialogTitle>
         <DialogDescription className="mt-1">
           Subí un archivo CSV (hasta {MAX_IMPORT_ROWS} filas). La primera fila debe tener los nombres de columna; solo <strong>nombre</strong> es obligatorio.
         </DialogDescription>
@@ -104,10 +115,7 @@ export default function ImportDialog({
             </button>
           </div>
 
-          <p className="text-xs text-muted-foreground">
-            Columnas reconocidas: nombre, telefono, red_social, email, categoria (negocio/producto), temperatura (frio/tibio/caliente), etapa, resultado, proxima_accion,
-            fecha_proximo_seguimiento (AAAA-MM-DD o DD/MM/AAAA) y notas. Lo que falte toma un valor por defecto. Los nombres que ya existen se omiten.
-          </p>
+          <p className="text-xs text-muted-foreground">{columnsHelp}</p>
 
           {readError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{readError}</p>}
           {parsed?.fatal && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{parsed.fatal}</p>}
@@ -139,7 +147,7 @@ export default function ImportDialog({
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button className="btn-ghost" disabled={busy} onClick={() => { onOpenChange(false); reset(); }}>Cancelar</button>
           <button className="btn-primary" disabled={busy || valid.length === 0} onClick={() => void run()}>
-            {busy && <Spinner />} {busy ? `Importando ${progress}/${valid.length}…` : `Importar ${valid.length} ${valid.length === 1 ? 'prospecto' : 'prospectos'}`}
+            {busy && <Spinner />} {busy ? `Importando ${progress}/${valid.length}…` : `Importar ${valid.length} ${valid.length === 1 ? singular : plural}`}
           </button>
         </div>
       </DialogContent>
