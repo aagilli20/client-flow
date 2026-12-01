@@ -1,7 +1,6 @@
-import { getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import { todayStr } from '@/lib/dates';
 import type { HandlerDeps } from './handler';
+import { verifyFirebaseIdToken } from './firebase-token';
 import { createProviderFromEnv } from './provider';
 import { createLimiter } from './rate-limit';
 import { suggestMessages } from './suggest';
@@ -28,9 +27,22 @@ function getLimiter() {
   return limiter;
 }
 
-/** verifyIdToken solo necesita el projectId (valida contra las claves públicas de Google): no hace falta una service account. */
-function firebaseAdminApp(projectId: string) {
-  return getApps().find((a) => a.name === APP_NAME) ?? initializeApp({ projectId }, APP_NAME);
+/**
+ * verifyIdToken solo necesita el projectId (valida contra las claves públicas de Google): no hace falta una service account.
+ * firebase-admin se importa acá, al usarlo, y no al cargar el módulo: si fallara la carga (versión de Node, empaquetado),
+ * el error se atrapa y se informa en JSON en vez de tumbar toda la ruta con un 500 de Vercel.
+ */
+async function verifyFirebaseToken(projectId: string, token: string): Promise<string | null> {
+  // Producción: jose + claves públicas de Google (sin firebase-admin). Solo el emulador de Auth necesita firebase-admin.
+  if (!process.env.FIREBASE_AUTH_EMULATOR_HOST) return verifyFirebaseIdToken(token, projectId);
+  const { getApps, initializeApp } = await import('firebase-admin/app');
+  const { getAuth } = await import('firebase-admin/auth');
+  const app = getApps().find((a) => a.name === APP_NAME) ?? initializeApp({ projectId }, APP_NAME);
+  try {
+    return (await getAuth(app).verifyIdToken(token)).uid;
+  } catch {
+    return null; // token vencido, mal formado o de otro proyecto
+  }
 }
 
 export function getHandlerDeps(): HandlerDeps {
@@ -42,14 +54,7 @@ export function getHandlerDeps(): HandlerDeps {
     firebaseConfigured,
     allowDemo: process.env.AI_ALLOW_DEMO === 'true',
     limiter: getLimiter(),
-    verifyToken: async (token) => {
-      if (!projectId) return null;
-      try {
-        return (await getAuth(firebaseAdminApp(projectId)).verifyIdToken(token)).uid;
-      } catch {
-        return null; // token vencido, mal formado o de otro proyecto
-      }
-    },
+    verifyToken: async (token) => (projectId ? verifyFirebaseToken(projectId, token) : null),
     suggest: provider ? (input) => suggestMessages(provider.client, input, todayStr()) : null,
     // Solo cuentas de tokens y tipo: nunca se registra el contenido de notas ni mensajes.
     log: (event, data) => console.info(event, JSON.stringify({ provider: provider?.name, ...data })),

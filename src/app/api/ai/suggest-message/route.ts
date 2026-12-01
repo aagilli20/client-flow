@@ -20,6 +20,12 @@ export async function POST(req: Request) {
         // cuerpo vacío o no JSON: el handler responde 400
     }
 
-    const res = await handleSuggest({ authorization: req.headers.get("authorization"), body }, getHandlerDeps());
-    return NextResponse.json(res.body, { status: res.status, headers: { "Cache-Control": "no-store", ...res.headers } });
+    try {
+        const res = await handleSuggest({ authorization: req.headers.get("authorization"), body }, getHandlerDeps());
+        return NextResponse.json(res.body, { status: res.status, headers: { "Cache-Control": "no-store", ...res.headers } });
+    } catch (e) {
+        // Red de seguridad: ante cualquier falla inesperada la app recibe JSON, no una página de error.
+        console.error("ai.route", e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 200) : String(e));
+        return NextResponse.json({ error: "internal", message: "Ocurrió un error inesperado. Intentá de nuevo." }, { status: 500 });
+    }
 }

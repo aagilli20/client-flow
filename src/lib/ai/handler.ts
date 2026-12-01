@@ -45,7 +45,16 @@ export async function handleSuggest(input: HandlerInput, deps: HandlerDeps): Pro
   let uid: string;
   if (deps.firebaseConfigured) {
     const token = /^Bearer\s+(.+)$/i.exec(input.authorization ?? '')?.[1];
-    const verified = token ? await deps.verifyToken(token) : null;
+    let verified: string | null = null;
+    if (token) {
+      try {
+        verified = await deps.verifyToken(token);
+      } catch (e) {
+        // Falla de infraestructura (no es un token inválido): se informa distinto de un 401.
+        deps.log?.('ai.error', { code: 'auth_unavailable', error: describe(e) });
+        return fail(500, 'auth_unavailable', 'No se pudo verificar tu sesión en este momento. Intentá de nuevo en un rato.');
+      }
+    }
     if (!verified) return fail(401, 'unauthorized', 'Iniciá sesión para usar las sugerencias con IA.');
     uid = verified;
   } else if (deps.allowDemo) {
@@ -81,9 +90,14 @@ export async function handleSuggest(input: HandlerInput, deps: HandlerDeps): Pro
       deps.log?.('ai.error', { code: e.code });
       return fail(status, e.code, e.message);
     }
-    deps.log?.('ai.error', { code: 'unknown' });
+    deps.log?.('ai.error', { code: 'unknown', error: describe(e) });
     return fail(500, 'internal', 'Ocurrió un error inesperado. Intentá de nuevo.');
   }
+}
+
+/** Tipo y comienzo del mensaje del error, para los logs del servidor (nunca datos del usuario). */
+function describe(e: unknown) {
+  return e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 200) : String(e).slice(0, 200);
 }
 
 function formatWait(sec: number) {

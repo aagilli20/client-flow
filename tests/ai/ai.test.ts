@@ -123,6 +123,14 @@ describe('handler', () => {
     expect(r.body).toMatchObject({ suggestions: [{ tone: 'cercano' }] });
   });
 
+  it('si falla la verificación por infraestructura responde 500 JSON (no 401) y lo registra', async () => {
+    const log = vi.fn();
+    const r = await call(base({ verifyToken: async () => { throw new Error('Cannot find module firebase-admin'); }, log }));
+    expect(r.status).toBe(500);
+    expect(r.body).toMatchObject({ error: 'auth_unavailable' });
+    expect(log).toHaveBeenCalledWith('ai.error', expect.objectContaining({ code: 'auth_unavailable', error: expect.stringContaining('firebase-admin') }));
+  });
+
   it('401 sin token, con token inválido o mal formado', async () => {
     expect((await call(base(), null)).status).toBe(401);
     expect((await call(base(), 'Bearer bad')).status).toBe(401);
