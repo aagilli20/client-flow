@@ -25,6 +25,8 @@ export interface ModelClient {
 export type AiErrorCode = 'refused' | 'truncated' | 'invalid' | 'busy' | 'upstream' | 'quota';
 
 export class AiError extends Error {
+  /** Detalle técnico solo para el log del servidor; nunca se envía al navegador. */
+  detail?: string;
   constructor(
     public code: AiErrorCode,
     message: string,

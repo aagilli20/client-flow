@@ -1,13 +1,13 @@
+import { ApiError, GoogleGenAI } from '@google/genai';
 import { suggestOutputSchema, type SuggestOutput } from './schema';
 import { AiError, type ModelClient } from './suggest';
 
 /**
- * Adaptador para la API de Gemini (Google AI Studio). Se usa `fetch` directo: es una API HTTP simple y evita sumar
- * dependencias. La clave gratuita se crea en https://aistudio.google.com/apikey (el nivel gratuito tiene límites por
- * minuto y por día; si se superan la API responde 429).
+ * Adaptador para Gemini con el SDK oficial `@google/genai` (Google AI Studio).
+ * La clave gratuita se crea en https://aistudio.google.com/apikey (el nivel gratuito tiene límites por minuto y por día;
+ * si se superan la API responde 429). El SDK solo se usa en el servidor.
  */
 
-export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash-lite';
 
 /** Se refuerza el formato también en el prompt: además de pedir JSON a la API, algunos modelos lo envuelven en ```json. */
@@ -16,12 +16,17 @@ const FORMAT_HINT = `
 Formato de salida: respondé únicamente con JSON válido, sin texto adicional ni bloques de código, con esta forma exacta:
 {"suggestions":[{"tone":"cercano","text":"..."},{"tone":"directo","text":"..."},{"tone":"breve","text":"..."}]}`;
 
-interface GeminiResponse {
-  candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
-  promptFeedback?: { blockReason?: string };
-  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-  modelVersion?: string;
-  error?: { status?: string; message?: string };
+/** Lo mínimo del cliente del SDK que se usa; permite inyectar uno simulado en los tests. */
+export interface GeminiLike {
+  models: {
+    generateContent(params: { model: string; contents: string; config?: Record<string, unknown> }): Promise<{
+      text?: string;
+      candidates?: { finishReason?: string }[];
+      promptFeedback?: { blockReason?: string };
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      modelVersion?: string;
+    }>;
+  };
 }
 
 /** Extrae el JSON de la respuesta aunque venga en un bloque ```json o con texto alrededor, y lo valida con el esquema. */
@@ -39,55 +44,59 @@ export function parseSuggestJson(text: string | null | undefined): SuggestOutput
   }
 }
 
-function mapStatus(status: number, json: GeminiResponse | null): AiError {
-  if (status === 429) return new AiError('busy', 'Se alcanzó el límite de uso gratuito de la IA. Probá de nuevo en un rato.');
-  if (status === 404) return new AiError('upstream', 'El modelo de IA configurado no existe.');
-  if (status === 401 || status === 403 || (status === 400 && /API_KEY|API key/i.test(json?.error?.message ?? '')))
-    return new AiError('upstream', 'La función de IA no está bien configurada (clave inválida o sin permisos).');
-  if (status >= 500) return new AiError('busy', 'El servicio de IA está ocupado. Probá de nuevo en un momento.');
-  return new AiError('upstream', 'No se pudo comunicar con el servicio de IA. Probá de nuevo.');
+function statusOf(e: unknown): number | null {
+  if (e instanceof ApiError) return e.status;
+  const s = (e as { status?: unknown } | null)?.status;
+  return typeof s === 'number' ? s : null;
 }
 
-export function createGeminiClient(opts: { apiKey: string; model?: string; fetchImpl?: typeof fetch; timeoutMs?: number }): ModelClient {
+function mapError(e: unknown): AiError {
+  const status = statusOf(e);
+  const message = e instanceof Error ? e.message : String(e);
+  // Detalle técnico para el log del servidor (sin datos del usuario): el mensaje de Google sobre la clave, el modelo o la cuota.
+  const detail = `${status ?? 'sin-status'} ${message}`.replace(/\s+/g, ' ').slice(0, 300);
+  let err: AiError;
+  if (status === 429) err = new AiError('busy', 'Se alcanzó el límite de uso gratuito de la IA. Probá de nuevo en un rato.');
+  else if (status === 404) err = new AiError('upstream', 'El modelo de IA configurado no existe o no está disponible para tu clave.');
+  else if (status === 401 || status === 403 || (status === 400 && /API[_ ]KEY/i.test(message)))
+    err = new AiError('upstream', 'La función de IA no está bien configurada (clave inválida o sin permisos).');
+  else if (status !== null && status >= 500) err = new AiError('busy', 'El servicio de IA está ocupado. Probá de nuevo en un momento.');
+  else err = new AiError('upstream', 'No se pudo comunicar con el servicio de IA. Probá de nuevo.');
+  err.detail = detail;
+  return err;
+}
+
+export function createGeminiClient(opts: { apiKey: string; model?: string; ai?: GeminiLike; timeoutMs?: number }): ModelClient {
   const model = opts.model ?? GEMINI_DEFAULT_MODEL;
-  const doFetch = opts.fetchImpl ?? fetch;
+  const ai: GeminiLike = opts.ai ?? new GoogleGenAI({ apiKey: opts.apiKey });
   const timeoutMs = opts.timeoutMs ?? 25_000;
 
   return {
     async complete({ system, user }) {
-      let status: number;
-      let json: GeminiResponse | null;
+      let res: Awaited<ReturnType<GeminiLike['models']['generateContent']>>;
       try {
-        // La clave va en un header (no en la URL) para que no quede en logs de proxys.
-        const res = await doFetch(`${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent`, {
-          method: 'POST',
-          headers: { 'x-goog-api-key': opts.apiKey, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: system + FORMAT_HINT }] },
-            contents: [{ role: 'user', parts: [{ text: user }] }],
+        res = await ai.models.generateContent({
+          model,
+          contents: user,
+          config: {
+            systemInstruction: system + FORMAT_HINT,
+            responseMimeType: 'application/json',
             // Tope holgado: en los modelos con "razonamiento" los tokens de pensar cuentan dentro del límite.
-            generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 4000 },
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
+            maxOutputTokens: 4000,
+            abortSignal: AbortSignal.timeout(timeoutMs),
+          },
         });
-        status = res.status;
-        json = (await res.json().catch(() => null)) as GeminiResponse | null;
-        if (!res.ok) throw mapStatus(status, json);
       } catch (e) {
-        if (e instanceof AiError) throw e;
-        // red caída, DNS o tiempo agotado
-        throw new AiError('upstream', 'No se pudo comunicar con el servicio de IA. Probá de nuevo.');
+        throw mapError(e);
       }
 
-      const candidate = json?.candidates?.[0];
-      const finish = candidate?.finishReason ?? null;
-      const blocked = Boolean(json?.promptFeedback?.blockReason) || finish === 'SAFETY' || finish === 'PROHIBITED_CONTENT' || finish === 'BLOCKLIST';
-      const text = candidate?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+      const finish = res.candidates?.[0]?.finishReason ?? null;
+      const blocked = Boolean(res.promptFeedback?.blockReason) || finish === 'SAFETY' || finish === 'PROHIBITED_CONTENT' || finish === 'BLOCKLIST';
       return {
-        parsed: parseSuggestJson(text),
+        parsed: parseSuggestJson(res.text),
         stopReason: blocked ? 'refusal' : finish === 'MAX_TOKENS' ? 'max_tokens' : 'end_turn',
-        usage: { input_tokens: json?.usageMetadata?.promptTokenCount ?? 0, output_tokens: json?.usageMetadata?.candidatesTokenCount ?? 0 },
-        model: json?.modelVersion ?? model,
+        usage: { input_tokens: res.usageMetadata?.promptTokenCount ?? 0, output_tokens: res.usageMetadata?.candidatesTokenCount ?? 0 },
+        model: res.modelVersion ?? model,
       };
     },
   };

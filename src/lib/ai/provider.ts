@@ -14,9 +14,9 @@ export interface Provider {
 
 type Env = Record<string, string | undefined>;
 
-export function createProviderFromEnv(env: Env, fetchImpl?: typeof fetch): Provider | null {
+export function createProviderFromEnv(env: Env): Provider | null {
   const apiKey = env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
   const model = env.AI_MODEL?.trim() || GEMINI_DEFAULT_MODEL;
-  return { name: 'gemini', model, client: createGeminiClient({ apiKey, model, fetchImpl }) };
+  return { name: 'gemini', model, client: createGeminiClient({ apiKey, model }) };
 }

@@ -1,21 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGeminiClient, GEMINI_BASE_URL, GEMINI_DEFAULT_MODEL, parseSuggestJson } from '@/lib/ai/gemini';
+import { createGeminiClient, GEMINI_DEFAULT_MODEL, parseSuggestJson } from '@/lib/ai/gemini';
 import { createProviderFromEnv } from '@/lib/ai/provider';
 import { suggestMessages } from '@/lib/ai/suggest';
 import type { AiError } from '@/lib/ai/suggest';
 
 const OUTPUT = { suggestions: [{ tone: 'cercano', text: 'Hola Lu, ¿cómo andás?' }, { tone: 'directo', text: '¿Hablamos mañana?' }, { tone: 'breve', text: 'Hola, ¿charlamos?' }] };
 const gen = (text: string, extra: Record<string, unknown> = {}) => ({
-  candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }],
+  text,
+  candidates: [{ finishReason: 'STOP' }],
   usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 120 },
   modelVersion: 'gemini-2.5-flash-lite',
   ...extra,
 });
-const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const fetchSeq = (...responses: Response[]) => {
-  const f = vi.fn(async () => responses.shift() ?? reply(500));
-  return f as unknown as typeof fetch & { mock: { calls: [string, RequestInit][] } };
+type Params = { model: string; contents: string; config?: Record<string, unknown> };
+/** Cliente simulado del SDK: devuelve o lanza lo que se le indique y registra los pedidos. */
+const fakeAi = (result: unknown) => {
+  const generateContent = vi.fn(async (_p: Params) => {
+    if (result instanceof Error) throw result;
+    return result as never;
+  });
+  return { ai: { models: { generateContent } }, calls: generateContent.mock.calls };
 };
+const apiError = (status: number, message = 'x') => Object.assign(new Error(message), { status });
 const req = { kind: 'prospect' as const, name: 'Lucía Fernández', channel: 'whatsapp' as const, notes: 'Muy interesada' };
 const ask = (c: ReturnType<typeof createGeminiClient>) => c.complete({ system: 's', user: 'u' });
 
@@ -32,69 +38,64 @@ describe('parseSuggestJson', () => {
 });
 
 describe('createGeminiClient', () => {
-  it('manda el pedido al modelo con la clave en el header, el prompt y la salida JSON', async () => {
-    const f = fetchSeq(reply(200, gen(JSON.stringify(OUTPUT))));
-    const client = createGeminiClient({ apiKey: 'g-key', fetchImpl: f });
-    const r = await suggestMessages(client, req, '2026-10-04');
-    const [url, init] = f.mock.calls[0]!;
-    const body = JSON.parse(init.body as string);
-    expect(url).toBe(`${GEMINI_BASE_URL}/${GEMINI_DEFAULT_MODEL}:generateContent`);
-    expect(url).not.toContain('g-key');
-    expect((init.headers as Record<string, string>)['x-goog-api-key']).toBe('g-key');
-    expect(body.systemInstruction.parts[0].text).toContain('Formato de salida');
-    expect(body.contents).toHaveLength(1);
-    expect(body.contents[0].role).toBe('user');
-    expect(body.generationConfig).toMatchObject({ responseMimeType: 'application/json', maxOutputTokens: 4000 });
-    expect(JSON.stringify(body)).not.toContain('Fernández'); // el apellido no viaja
-    expect(JSON.stringify(body)).not.toContain('g-key');
+  it('manda al SDK el modelo, el prompt y la salida JSON; la clave no viaja en el pedido', async () => {
+    const { ai, calls } = fakeAi(gen(JSON.stringify(OUTPUT)));
+    const r = await suggestMessages(createGeminiClient({ apiKey: 'g-key', ai }), req, '2026-10-04');
+    const p = calls[0]![0];
+    expect(p.model).toBe(GEMINI_DEFAULT_MODEL);
+    expect(p.config).toMatchObject({ responseMimeType: 'application/json', maxOutputTokens: 4000 });
+    expect(p.config?.systemInstruction).toContain('Formato de salida');
+    expect(JSON.stringify(p)).not.toContain('Fernández'); // el apellido no viaja
+    expect(JSON.stringify(p)).not.toContain('g-key');
     expect(r.suggestions.map((s) => s.tone)).toEqual(['cercano', 'directo', 'breve']);
     expect(r.usage).toEqual({ input_tokens: 500, output_tokens: 120 });
   });
 
   it('usa el modelo configurado y el por defecto es Gemini Flash Lite', async () => {
     expect(GEMINI_DEFAULT_MODEL).toBe('gemini-2.5-flash-lite');
-    const f = fetchSeq(reply(200, gen(JSON.stringify(OUTPUT))));
-    await ask(createGeminiClient({ apiKey: 'k', model: 'gemini-2.5-flash', fetchImpl: f }));
-    expect(f.mock.calls[0]![0]).toContain('/gemini-2.5-flash:generateContent');
+    const { ai, calls } = fakeAi(gen(JSON.stringify(OUTPUT)));
+    await ask(createGeminiClient({ apiKey: 'k', model: 'gemini-4-hydrogen', ai }));
+    expect(calls[0]![0].model).toBe('gemini-4-hydrogen');
   });
 
-  it('une las partes de texto y tolera ```json', async () => {
-    const half = JSON.stringify(OUTPUT);
-    const f = fetchSeq(reply(200, { candidates: [{ content: { parts: [{ text: '```json\n' + half.slice(0, 20) }, { text: half.slice(20) + '\n```' }] }, finishReason: 'STOP' }] }));
-    expect((await ask(createGeminiClient({ apiKey: 'k', fetchImpl: f }))).parsed).toEqual(OUTPUT);
+  it('tolera ```json en la respuesta', async () => {
+    const { ai } = fakeAi(gen('```json\n' + JSON.stringify(OUTPUT) + '\n```'));
+    expect((await ask(createGeminiClient({ apiKey: 'k', ai }))).parsed).toEqual(OUTPUT);
   });
 
   it('MAX_TOKENS → max_tokens; bloqueo de seguridad → refusal', async () => {
-    const len = fetchSeq(reply(200, gen('{', { candidates: [{ content: { parts: [{ text: '{' }] }, finishReason: 'MAX_TOKENS' }] })));
-    expect((await ask(createGeminiClient({ apiKey: 'k', fetchImpl: len }))).stopReason).toBe('max_tokens');
-    const safety = fetchSeq(reply(200, { candidates: [{ finishReason: 'SAFETY' }] }));
-    expect((await ask(createGeminiClient({ apiKey: 'k', fetchImpl: safety }))).stopReason).toBe('refusal');
-    const blocked = fetchSeq(reply(200, { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } }));
-    expect((await ask(createGeminiClient({ apiKey: 'k', fetchImpl: blocked }))).stopReason).toBe('refusal');
+    const len = fakeAi(gen('{', { candidates: [{ finishReason: 'MAX_TOKENS' }] }));
+    expect((await ask(createGeminiClient({ apiKey: 'k', ai: len.ai }))).stopReason).toBe('max_tokens');
+    const safety = fakeAi({ candidates: [{ finishReason: 'SAFETY' }] });
+    expect((await ask(createGeminiClient({ apiKey: 'k', ai: safety.ai }))).stopReason).toBe('refusal');
+    const blocked = fakeAi({ promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } });
+    expect((await ask(createGeminiClient({ apiKey: 'k', ai: blocked.ai }))).stopReason).toBe('refusal');
   });
 
-  it('mapea los errores HTTP a códigos propios', async () => {
-    const code = async (status: number, message = 'x') => {
-      const c = createGeminiClient({ apiKey: 'k', fetchImpl: fetchSeq(reply(status, { error: { message } })) });
-      try { await ask(c); return 'ok'; } catch (e) { return (e as AiError).code; }
+  it('mapea los errores HTTP a códigos propios y guarda el detalle para el log', async () => {
+    const run = async (err: Error) => {
+      try { await ask(createGeminiClient({ apiKey: 'k', ai: fakeAi(err).ai })); return null; } catch (e) { return e as AiError; }
     };
-    expect(await code(429)).toBe('busy');
-    expect(await code(500)).toBe('busy');
-    expect(await code(503)).toBe('busy');
-    expect(await code(401)).toBe('upstream');
-    expect(await code(403)).toBe('upstream');
-    expect(await code(404)).toBe('upstream');
-    expect(await code(400, 'API key not valid. Please pass a valid API key.')).toBe('upstream');
+    expect((await run(apiError(429)))?.code).toBe('busy');
+    expect((await run(apiError(500)))?.code).toBe('busy');
+    expect((await run(apiError(503)))?.code).toBe('busy');
+    expect((await run(apiError(401)))?.code).toBe('upstream');
+    expect((await run(apiError(403)))?.code).toBe('upstream');
+    expect((await run(apiError(400, 'API key not valid. Please pass a valid API key.')))?.code).toBe('upstream');
+    const notFound = await run(apiError(404, 'models/xyz is not found for API version v1beta'));
+    expect(notFound?.code).toBe('upstream');
+    expect(notFound?.detail).toContain('404');
+    expect(notFound?.detail).toContain('models/xyz is not found');
   });
 
   it('red caída o tiempo agotado → upstream', async () => {
-    const boom = vi.fn(async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
-    await expect(ask(createGeminiClient({ apiKey: 'k', fetchImpl: boom }))).rejects.toMatchObject({ code: 'upstream' });
+    const { ai } = fakeAi(new TypeError('fetch failed'));
+    await expect(ask(createGeminiClient({ apiKey: 'k', ai }))).rejects.toMatchObject({ code: 'upstream' });
   });
 
   it('respuesta sin JSON válido → suggestMessages informa "invalid"', async () => {
-    const f = fetchSeq(reply(200, gen('No puedo ayudarte con eso.')));
-    await expect(suggestMessages(createGeminiClient({ apiKey: 'k', fetchImpl: f }), req, '2026-10-04')).rejects.toMatchObject({ code: 'invalid' });
+    const { ai } = fakeAi(gen('No puedo ayudarte con eso.'));
+    await expect(suggestMessages(createGeminiClient({ apiKey: 'k', ai }), req, '2026-10-04')).rejects.toMatchObject({ code: 'invalid' });
   });
 });
 

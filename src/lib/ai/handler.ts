@@ -87,7 +87,7 @@ export async function handleSuggest(input: HandlerInput, deps: HandlerDeps): Pro
   } catch (e) {
     if (e instanceof AiError) {
       const status = e.code === 'busy' || e.code === 'quota' ? 503 : e.code === 'upstream' ? 502 : 422;
-      deps.log?.('ai.error', { code: e.code });
+      deps.log?.('ai.error', { code: e.code, ...(e.detail ? { detail: e.detail } : {}) });
       return fail(status, e.code, e.message);
     }
     deps.log?.('ai.error', { code: 'unknown', error: describe(e) });

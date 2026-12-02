@@ -21,6 +21,7 @@
     "eval:ai": "tsx --env-file=.env scripts/eval-ai.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "@hookform/resolvers": "^5.9.1",
     "@next/third-parties": "^15.1.0",
     "@radix-ui/react-accordion": "^1.2.1",
@@ -64,5 +65,8 @@
     "typescript": "^5.5.3",
     "vite": "^8.3.2",
     "vitest": "^5.0.3"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }
