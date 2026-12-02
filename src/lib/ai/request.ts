@@ -17,7 +17,7 @@ export class AiRequestError extends Error {
 export async function requestSuggestions(input: SuggestRequest): Promise<Suggestion[]> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (isFirebaseConfigured) {
-    // El servidor verifica este token: así nadie ajeno puede gastar el crédito de IA.
+    // El servidor verifica este token: así nadie ajeno puede gastar el cupo de IA.
     const token = await getFirebase().auth.currentUser?.getIdToken();
     if (token) headers.Authorization = `Bearer ${token}`;
   }

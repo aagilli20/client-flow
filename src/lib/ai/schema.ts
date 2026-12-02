@@ -2,8 +2,8 @@ import * as z from 'zod/v4';
 import { CATEGORIES, MEMBER_STATUSES, RESULTS, STAGES, TEMPERATURES } from '@/lib/types';
 
 /**
- * Contrato de la función "Sugerir mensaje". Se usa `zod/v4` porque es lo que entiende
- * `zodOutputFormat` del SDK de Anthropic (el resto de la app usa zod 3).
+ * Contrato de la función "Sugerir mensaje". Usa `zod/v4` (subpath incluido en zod 3.25);
+ * el resto de la app usa zod 3.
  */
 
 export const CHANNELS = ['whatsapp', 'instagram', 'email'] as const;

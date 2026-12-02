@@ -17,7 +17,7 @@ export interface HandlerDeps {
   firebaseConfigured: boolean;
   /** Solo para desarrollo: permite usar la IA sin login en modo demo. */
   allowDemo: boolean;
-  /** null si no hay ANTHROPIC_API_KEY. */
+  /** null si no hay GEMINI_API_KEY. */
   suggest: ((input: SuggestRequest) => Promise<SuggestResult>) | null;
   limiter: Limiter;
   log?: (event: string, data: Record<string, unknown>) => void;

@@ -1,54 +1,33 @@
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from 'jose';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { verifyFirebaseIdToken } from '@/lib/ai/firebase-token';
+import { describe, expect, it, vi } from 'vitest';
+import { LOOKUP_URL, verifyFirebaseIdToken } from '@/lib/ai/firebase-token';
 
-const PROJECT = 'demo-project';
-let privateKey: CryptoKey;
-let otherKey: CryptoKey;
-let keys: ReturnType<typeof createLocalJWKSet>;
-
-beforeAll(async () => {
-  const pair = await generateKeyPair('RS256');
-  privateKey = pair.privateKey;
-  otherKey = (await generateKeyPair('RS256')).privateKey;
-  keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' }] });
-});
-
-function sign(over: JWTPayload = {}, opts: { key?: CryptoKey; kid?: string; exp?: string | number } = {}) {
-  return new SignJWT({ ...over })
-    .setProtectedHeader({ alg: 'RS256', kid: opts.kid ?? 'k1' })
-    .setIssuer(`https://securetoken.google.com/${PROJECT}`)
-    .setAudience(PROJECT)
-    .setSubject('uid-1')
-    .setIssuedAt()
-    .setExpirationTime(opts.exp ?? '1h')
-    .sign(opts.key ?? privateKey);
-}
+const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status });
+const fetchOnce = (res: Response) => vi.fn(async () => res) as unknown as typeof fetch & { mock: { calls: [string, RequestInit][] } };
 
 describe('verifyFirebaseIdToken', () => {
-  it('acepta un token válido y devuelve el uid', async () => {
-    expect(await verifyFirebaseIdToken(await sign(), PROJECT, keys)).toBe('uid-1');
+  it('token válido → uid; consulta accounts:lookup con la clave web y el token en el cuerpo', async () => {
+    const f = fetchOnce(reply(200, { users: [{ localId: 'uid-1' }] }));
+    expect(await verifyFirebaseIdToken('tok', 'web-key', { fetchImpl: f })).toBe('uid-1');
+    const [url, init] = f.mock.calls[0]!;
+    expect(url).toBe(`${LOOKUP_URL}?key=web-key`);
+    expect(JSON.parse(init.body as string)).toEqual({ idToken: 'tok' });
   });
-  it('rechaza un token vencido', async () => {
-    expect(await verifyFirebaseIdToken(await sign({}, { exp: Math.floor(Date.now() / 1000) - 3600 }), PROJECT, keys)).toBeNull();
+  it('token inválido, vencido o de otro proyecto (400) → null', async () => {
+    expect(await verifyFirebaseIdToken('x', 'k', { fetchImpl: fetchOnce(reply(400, { error: { message: 'INVALID_ID_TOKEN' } })) })).toBeNull();
   });
-  it('rechaza audiencia o emisor de otro proyecto', async () => {
-    expect(await verifyFirebaseIdToken(await sign(), 'otro-proyecto', keys)).toBeNull();
-    const t = await new SignJWT({}).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer('https://evil.example').setAudience(PROJECT).setSubject('u').setExpirationTime('1h').sign(privateKey);
-    expect(await verifyFirebaseIdToken(t, PROJECT, keys)).toBeNull();
+  it('usuario deshabilitado o respuesta sin usuarios → null', async () => {
+    expect(await verifyFirebaseIdToken('x', 'k', { fetchImpl: fetchOnce(reply(200, { users: [{ localId: 'u', disabled: true }] })) })).toBeNull();
+    expect(await verifyFirebaseIdToken('x', 'k', { fetchImpl: fetchOnce(reply(200, {})) })).toBeNull();
   });
-  it('rechaza firma de otra clave y token alterado', async () => {
-    expect(await verifyFirebaseIdToken(await sign({}, { key: otherKey }), PROJECT, keys)).toBeNull();
-    const t = await sign();
-    const [h, , s] = t.split('.');
-    const fake = Buffer.from(JSON.stringify({ iss: `https://securetoken.google.com/${PROJECT}`, aud: PROJECT, sub: 'admin', exp: 9999999999 })).toString('base64url');
-    expect(await verifyFirebaseIdToken(`${h}.${fake}.${s}`, PROJECT, keys)).toBeNull();
+  it('falla de Firebase (5xx, 429) o de red → lanza (no es un token inválido)', async () => {
+    await expect(verifyFirebaseIdToken('x', 'k', { fetchImpl: fetchOnce(reply(503)) })).rejects.toThrow();
+    await expect(verifyFirebaseIdToken('x', 'k', { fetchImpl: fetchOnce(reply(429)) })).rejects.toThrow();
+    const boom = vi.fn(async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
+    await expect(verifyFirebaseIdToken('x', 'k', { fetchImpl: boom })).rejects.toThrow();
   });
-  it('rechaza sin sub, alg none y basura', async () => {
-    const noSub = await new SignJWT({}).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer(`https://securetoken.google.com/${PROJECT}`).setAudience(PROJECT).setExpirationTime('1h').sign(privateKey);
-    expect(await verifyFirebaseIdToken(noSub, PROJECT, keys)).toBeNull();
-    const none = `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from(`{"iss":"https://securetoken.google.com/${PROJECT}","aud":"${PROJECT}","sub":"x","exp":9999999999}`).toString('base64url')}.`;
-    expect(await verifyFirebaseIdToken(none, PROJECT, keys)).toBeNull();
-    expect(await verifyFirebaseIdToken('abc', PROJECT, keys)).toBeNull();
+  it('con emulador consulta al emulador', async () => {
+    const f = fetchOnce(reply(200, { users: [{ localId: 'e1' }] }));
+    await verifyFirebaseIdToken('t', 'k', { fetchImpl: f, emulatorHost: '127.0.0.1:9099' });
+    expect(f.mock.calls[0]![0]).toBe('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:lookup?key=k');
   });
 });

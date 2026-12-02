@@ -3,7 +3,7 @@ import { MAX_MESSAGE_CHARS, TONES, type SuggestOutput, type SuggestRequest, type
 
 /**
  * Lógica de "Sugerir mensaje" independiente del SDK: recibe un `ModelClient`, así se testea
- * con un modelo simulado y el SDK real queda aislado en `anthropic.ts`.
+ * con un modelo simulado y el proveedor real queda aislado en `gemini.ts`.
  */
 
 export interface ModelUsage {

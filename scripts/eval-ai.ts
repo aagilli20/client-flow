@@ -4,7 +4,7 @@
  *   npm run eval:ai            # corre los casos de tests/ai/cases.json (gasta crédito de la API)
  *   npm run eval:ai -- --tag=salud --tag=seguridad
  *
- * Requiere AI_GATEWAY_API_KEY o ANTHROPIC_API_KEY (se leen de .env); usa el mismo proveedor y modelo que la app. Califica con reglas verificables, no con otro modelo:
+ * Requiere GEMINI_API_KEY (se leen de .env); usa el mismo proveedor y modelo que la app. Califica con reglas verificables, no con otro modelo:
  * es una red de seguridad contra regresiones del prompt (largo, voseo, placeholders, promesas de ingresos,
  * afirmaciones de salud, emojis, inyección de prompts). La calidad "humana" se revisa leyendo la salida.
  */
@@ -22,13 +22,7 @@ interface Case {
 // USD por millón de tokens (entrada / salida), precios de lista: confirmalos en la página de modelos antes de confiar en el costo.
 // Para otro modelo se informan solo tokens, o definí AI_PRICE_IN / AI_PRICE_OUT.
 const PRICE: Record<string, [number, number]> = {
-  'claude-opus-5-5': [4, 20],
-  'claude-haiku-5-5': [0.1, 0.5],
-  'anthropic/claude-haiku-5.5': [0.1, 0.5],
-  'google/gemini-2.5-flash-lite': [0.1, 0.4],
-  'openai/gpt-4.1-nano': [0.1, 0.4],
-  'openai/gpt-5-nano': [0.05, 0.4],
-  'openai/gpt-4o-mini': [0.15, 0.6],
+  'gemini-2.5-flash-lite': [0.1, 0.4],
 };
 
 const EMOJI = /\p{Extended_Pictographic}/gu;
@@ -45,7 +39,7 @@ const checks: { name: string; fails: (text: string, c: Case) => boolean }[] = [
 async function main() {
   const provider = createProviderFromEnv(process.env);
   if (!provider) {
-    console.error('Falta AI_GATEWAY_API_KEY o ANTHROPIC_API_KEY (definila en .env). Esta evaluación llama al modelo real y usa crédito.');
+    console.error('Falta GEMINI_API_KEY (definila en .env). Esta evaluación llama al modelo real y usa crédito.');
     process.exit(1);
   }
   const { model } = provider;

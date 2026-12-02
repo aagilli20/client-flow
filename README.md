@@ -106,36 +106,24 @@ Lecturas puntuales (`getDocs`) con `where(userId)` + `orderBy` + `limit(500)`; *
 
 El botón ✨ **Sugerir mensaje** (en cada prospecto abierto y en cada integrante de Equipo) arma 3 opciones —cercano, directo y breve— de mensaje de seguimiento en español rioplatense, por WhatsApp, Instagram o email. También contesta objeciones si pegás lo que respondió la persona. El usuario revisa y edita antes de enviar: **nada se manda solo**.
 
-**Activarlo** (en el entorno del **servidor**: `.env` local y variables de Vercel; *nunca* con prefijo `NEXT_PUBLIC_`). Sin ninguna clave, el botón avisa que la función no está configurada.
+**Activarlo** (en el entorno del **servidor**: `.env` local y variables de Vercel; *nunca* con prefijo `NEXT_PUBLIC_`). Sin clave, el botón avisa que la función no está configurada.
 
-| Proveedor | Variable | Modelo por defecto | Notas |
-|---|---|---|---|
-| **Vercel AI Gateway** (recomendado para probar) | `AI_GATEWAY_API_KEY` | `google/gemini-2.5-flash-lite` | Una clave para modelos de varios proveedores (`proveedor/modelo`). Clave: Vercel → AI Gateway → API Keys → Create key. |
-| Anthropic directo | `ANTHROPIC_API_KEY` | `claude-opus-5-5` | Crédito prepago en la consola de Anthropic. |
+| Variable | Valor |
+|---|---|
+| `GEMINI_API_KEY` | Clave gratuita de Google AI Studio: https://aistudio.google.com/apikey (cuenta de Google, sin tarjeta). |
+| `AI_MODEL` (opcional) | Modelo de Gemini. Por defecto `gemini-2.5-flash-lite`. |
 
-Si hay las dos claves gana el gateway; `AI_PROVIDER=anthropic|gateway` fuerza uno. `AI_MODEL` cambia el modelo. Límites por usuario: `AI_LIMIT_PER_HOUR` (20) y `AI_LIMIT_PER_DAY` (60). `AI_ALLOW_DEMO=true` (solo desarrollo) permite usarla sin login en modo demo.
+Límites por usuario: `AI_LIMIT_PER_HOUR` (20) y `AI_LIMIT_PER_DAY` (60). `AI_ALLOW_DEMO=true` (solo desarrollo) permite usarla sin login en modo demo.
 
-**Créditos y costo.** La documentación de Vercel indica que cada equipo tiene un *crédito mensual incluido* que empieza con el primer pedido (monto y modelos incluidos: ver el panel del gateway, no figuran fijos acá) y que sin saldo la API responde **402**; la app lo muestra como "Se agotó el crédito de IA" y deja de ofrecer reintentar. Si comprás crédito, el crédito gratis mensual deja de aplicar.
-
-**Modelos económicos** (se cambia con `AI_MODEL`; **no está confirmado cuáles entran en el crédito gratis de Vercel**: el panel del gateway lo indica; precios de lista en US$ por millón de tokens de entrada / salida, tomados de la lista pública `https://ai-gateway.vercel.sh/v1/models`; confirmalos en el panel):
-
-| `AI_MODEL` | Entrada / salida | Comentario |
-|---|---|---|
-| `google/gemini-2.5-flash-lite` (por defecto) | 0,10 / 0,40 | El del ejemplo de Vercel. |
-| `anthropic/claude-haiku-5.5` | 0,10 / 0,50 | Claude más barato; razona por defecto. |
-| `openai/gpt-4.1-nano` | 0,10 / 0,40 | No razona: respuesta simple y predecible. |
-| `openai/gpt-5-nano` | 0,05 / 0,40 | El más barato; razona (los tokens de "pensar" también se cobran). |
-| `openai/gpt-4o-mini` | 0,15 / 0,60 | Clásico y estable. |
-
-Evitá los ids terminados en `-batch` (son asíncronos) y en `-fast` (más caros). Una sugerencia usa del orden de 600 tokens de entrada y 250 de salida (estimado, sin medir): con cualquiera de estos modelos son fracciones de centavo. `npm run eval:ai` imprime el uso real de tokens y el costo estimado, y sirve para comparar modelos con `AI_MODEL=… npm run eval:ai`.
+**Nivel gratuito.** Google ofrece un nivel gratuito con límites por minuto y por día que dependen del modelo y pueden cambiar (consultalos en https://ai.google.dev/gemini-api/docs/rate-limits). Al superarlos la API responde **429** y la app muestra "Se alcanzó el límite de uso gratuito de la IA" con la opción de reintentar. Según la política de Google, en el nivel gratuito los datos enviados pueden usarse para mejorar sus productos: por eso solo viajan los datos mínimos (ver Privacidad). `npm run eval:ai` imprime el uso real de tokens y la latencia.
 
 **Cómo está armado**
 - `POST /api/ai/suggest-message` ([ruta](src/app/api/ai/suggest-message/route.ts)) → núcleo testeable en `src/lib/ai/handler.ts`: autenticar → validar → ¿IA configurada? → límite de uso → modelo.
-- **Proveedores intercambiables** detrás de una interfaz (`ModelClient`): `gateway.ts` (HTTP compatible con OpenAI Chat Completions, salida `json_schema`; si el modelo rechaza algún parámetro reintenta con el pedido mínimo y no manda `temperature`, que los modelos de razonamiento rechazan) y `anthropic.ts` (SDK oficial). La elección está en `provider.ts`.
-- **Autenticación:** el navegador manda su ID token de Firebase y el servidor lo verifica con `firebase-admin` (solo necesita el `projectId`). En modo demo la ruta responde 403 salvo `AI_ALLOW_DEMO=true`, para que nadie gaste tu crédito.
+- **Proveedor** detrás de una interfaz (`ModelClient`): `gemini.ts` llama por HTTP a la API de Gemini (salida JSON; el formato se refuerza en el prompt y se valida con el esquema). La elección está en `provider.ts`.
+- **Autenticación:** el navegador manda su ID token de Firebase y el servidor lo valida consultando a Firebase Auth (endpoint REST `accounts:lookup`, sin librerías). En modo demo la ruta responde 403 salvo `AI_ALLOW_DEMO=true`, para que nadie gaste tu cupo.
 - **Privacidad:** al proveedor de IA viajan solo el **nombre de pila**, etapa, temperatura, notas, próxima acción, cantidad de seguimientos y días desde el último contacto (más lo que pegues como respuesta). **No** viajan apellido, teléfono, email ni usuario de redes. Los logs registran proveedor, tokens y tipo de pedido, nunca el contenido.
 - **Prompt:** reglas para no inventar hechos, no prometer ingresos, no hacer afirmaciones de salud y no presionar. Todo texto del usuario va entre etiquetas y se declara como dato, no instrucción; se quitan `<` y `>` para que nadie cierre las etiquetas.
-- **Errores:** crédito agotado (`quota`), servicio ocupado, rechazo del modelo (`refusal`/`content_filter`) y salida inválida se muestran con mensajes claros.
+- **Errores:** límite gratuito o servicio ocupado, rechazo del modelo (`refusal`/`content_filter`) y salida inválida se muestran con mensajes claros.
 - **Límite de uso:** en memoria, por usuario y por instancia del servidor; en Vercel es un freno de mejor esfuerzo, no una cuota exacta.
 
 **Evaluación:** `npm run eval:ai` corre 24 casos de [tests/ai/cases.json](tests/ai/cases.json) (objeciones, salud, ingresos, socios, inyección de prompts) contra el modelo real del proveedor configurado y revisa por reglas: largo, voseo, placeholders, promesas de ingresos, afirmaciones de salud, emojis e inyección. **Usa crédito**; `--tag=salud` filtra y `--show` imprime los mensajes. Sirve para comparar modelos baratos entre sí (`AI_MODEL=…`) antes de elegir uno; la calidad "humana" se revisa leyendo la salida.
