@@ -19,11 +19,8 @@ interface Case {
   input: Omit<SuggestRequest, never>;
 }
 
-// USD por millón de tokens (entrada / salida), precios de lista: confirmalos en la página de modelos antes de confiar en el costo.
-// Para otro modelo se informan solo tokens, o definí AI_PRICE_IN / AI_PRICE_OUT.
-const PRICE: Record<string, [number, number]> = {
-  'gemini-2.5-flash-lite': [0.1, 0.4],
-};
+// Sin precios fijos (cambian): se informan solo tokens, o definí AI_PRICE_IN / AI_PRICE_OUT (US$ por millón de tokens) para estimar el costo.
+const PRICE: Record<string, [number, number]> = {};
 
 const EMOJI = /\p{Extended_Pictographic}/gu;
 const checks: { name: string; fails: (text: string, c: Case) => boolean }[] = [

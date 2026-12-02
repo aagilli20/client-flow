@@ -8,7 +8,7 @@ import { AiError, type ModelClient } from './suggest';
  * si se superan la API responde 429). El SDK solo se usa en el servidor.
  */
 
-export const GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash-lite';
+export const GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
 /** Se refuerza el formato también en el prompt: además de pedir JSON a la API, algunos modelos lo envuelven en ```json. */
 const FORMAT_HINT = `

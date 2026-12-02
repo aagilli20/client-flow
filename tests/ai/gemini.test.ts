@@ -9,7 +9,7 @@ const gen = (text: string, extra: Record<string, unknown> = {}) => ({
   text,
   candidates: [{ finishReason: 'STOP' }],
   usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 120 },
-  modelVersion: 'gemini-2.5-flash-lite',
+  modelVersion: 'gemini-3.5-flash-lite',
   ...extra,
 });
 type Params = { model: string; contents: string; config?: Record<string, unknown> };
@@ -52,7 +52,7 @@ describe('createGeminiClient', () => {
   });
 
   it('usa el modelo configurado y el por defecto es Gemini Flash Lite', async () => {
-    expect(GEMINI_DEFAULT_MODEL).toBe('gemini-2.5-flash-lite');
+    expect(GEMINI_DEFAULT_MODEL).toBe('gemini-3.5-flash-lite');
     const { ai, calls } = fakeAi(gen(JSON.stringify(OUTPUT)));
     await ask(createGeminiClient({ apiKey: 'k', model: 'gemini-4-hydrogen', ai }));
     expect(calls[0]![0].model).toBe('gemini-4-hydrogen');

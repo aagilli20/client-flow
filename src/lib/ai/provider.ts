@@ -3,7 +3,7 @@ import type { ModelClient } from './suggest';
 
 /**
  * Proveedor de IA según el entorno del servidor: Gemini (Google AI Studio) con GEMINI_API_KEY.
- * AI_MODEL cambia el modelo (por defecto gemini-2.5-flash-lite). Sin clave devuelve null y la función queda desactivada.
+ * AI_MODEL cambia el modelo (por defecto gemini-3.5-flash-lite). Sin clave devuelve null y la función queda desactivada.
  */
 
 export interface Provider {

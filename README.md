@@ -111,7 +111,7 @@ El botón ✨ **Sugerir mensaje** (en cada prospecto abierto y en cada integrant
 | Variable | Valor |
 |---|---|
 | `GEMINI_API_KEY` | Clave gratuita de Google AI Studio: https://aistudio.google.com/apikey (cuenta de Google, sin tarjeta). |
-| `AI_MODEL` (opcional) | Modelo de Gemini. Por defecto `gemini-2.5-flash-lite`. |
+| `AI_MODEL` (opcional) | Modelo de Gemini. Por defecto `gemini-3.5-flash-lite`. |
 
 Límites por usuario: `AI_LIMIT_PER_HOUR` (20) y `AI_LIMIT_PER_DAY` (60). `AI_ALLOW_DEMO=true` (solo desarrollo) permite usarla sin login en modo demo.
 
